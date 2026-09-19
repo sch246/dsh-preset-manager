@@ -1,26 +1,11 @@
 /**
- * `presetManager` namespace dictionaries: the preset-group tree (group rows,
- * session rows, management menus, rename dialog) and the shadow new-session
- * chip. Product copy is Simplified Chinese; runtime wire errors pass through
- * untranslated by policy (see DESIGN.md §5).
+ * `presetManager` dictionaries for display-management actions and the hero chip.
+ * Session browser copy remains owned by ui-workspace; wire errors pass through untranslated.
  */
 
 /** Simplified Chinese dictionary (the key-set source of truth). */
 export const zh = {
-  'group.ungrouped': '未分组',
-  'session.new': '新会话',
-  'tree.aria': '预设分组',
-  'empty.none': '暂无会话',
-  'empty.noMatches': '无匹配结果',
-  'empty.loading': '正在加载预设…',
-  'empty.error': '预设名单加载失败',
   'retry': '重试',
-  'sessions.expand': '展开其余 {n} 个会话',
-  'sessions.collapse': '收起',
-  'sessions.count.one': '{n} 个会话',
-  'sessions.count.other': '{n} 个会话',
-  'preset.broken': '不可用',
-  'preset.hidden': '已隐藏',
   'preset.actions.aria': '预设“{name}”的操作',
   'preset.start.aria': '以预设“{name}”开始新会话',
   'menu.rename': '重命名',
@@ -38,13 +23,6 @@ export const zh = {
   'seat.default': '默认',
   'seat.setDefault': '设为默认',
   'seat.unsetDefault': '取消默认',
-  'time.now': '刚刚',
-  'time.minutes': '{n}分钟',
-  'time.hours': '{n}小时',
-  'time.days': '{n}天',
-  'time.months': '{n}个月',
-  'time.years': '{n}年',
-  'time.ago': '{t}前',
 } satisfies Record<string, string>
 
 /** The presetManager namespace key union. */
@@ -52,20 +30,7 @@ export type PresetManagerKey = keyof typeof zh
 
 /** English dictionary, checked complete against the zh key set. */
 export const en = {
-  'group.ungrouped': 'Ungrouped',
-  'session.new': 'New Session',
-  'tree.aria': 'Preset groups',
-  'empty.none': 'No sessions yet',
-  'empty.noMatches': 'No matches',
-  'empty.loading': 'Loading presets…',
-  'empty.error': 'Failed to load presets',
   'retry': 'Retry',
-  'sessions.expand': 'Show {n} more sessions',
-  'sessions.collapse': 'Show less',
-  'sessions.count.one': '{n} session',
-  'sessions.count.other': '{n} sessions',
-  'preset.broken': 'Broken',
-  'preset.hidden': 'Hidden',
   'preset.actions.aria': 'Preset actions for {name}',
   'preset.start.aria': 'Start a new session with {name}',
   'menu.rename': 'Rename',
@@ -83,11 +48,4 @@ export const en = {
   'seat.default': 'Default',
   'seat.setDefault': 'Set as default',
   'seat.unsetDefault': 'Clear default',
-  'time.now': 'now',
-  'time.minutes': '{n}min',
-  'time.hours': '{n}h',
-  'time.days': '{n}d',
-  'time.months': '{n}mo',
-  'time.years': '{n}y',
-  'time.ago': '{t} ago',
 } satisfies Record<PresetManagerKey, string>

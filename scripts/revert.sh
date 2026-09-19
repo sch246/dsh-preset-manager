@@ -4,8 +4,8 @@ set -euo pipefail
 : "${DSH_HOME:?set DSH_HOME}"
 : "${DSH_PROFILE:?set DSH_PROFILE}"
 : "${DSH_CHECKOUT:?set DSH_CHECKOUT}"
-TSC="${DSH_BUILD_TOOLS:-$DSH_CHECKOUT/node_modules}/typescript/bin/tsc"
-TSDOWN="${DSH_BUILD_TOOLS:-$DSH_CHECKOUT/node_modules}/tsdown/dist/run.mjs"
+TSC="$DSH_CHECKOUT/node_modules/typescript/bin/tsc"
+TSDOWN="$DSH_CHECKOUT/node_modules/tsdown/dist/run.mjs"
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHECKOUT="${DSH_CHECKOUT:?set DSH_CHECKOUT}"

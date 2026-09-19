@@ -1,7 +1,7 @@
 {
   "$schema": "meta-intent/0.2/state",
   "id": "dsh-preset-manager",
-  "revision": "0.1.0-draft.26",
+  "revision": "0.1.0-draft.27",
   "status": "draft",
   "document": "STATE.md",
   "logs": [
@@ -29,7 +29,8 @@
     "../logs/2026-09-01-restored-session-order-snapshot.md",
     "../logs/2026-09-06-installation-maintenance-map.md",
     "../logs/2026-09-07-workspace-standardization.md",
-    "../logs/2026-09-08-seat-session-selection-mismatch.md"
+    "../logs/2026-09-08-seat-session-selection-mismatch.md",
+    "../logs/2026-09-19-official-tree-reconstruction.md"
   ],
   "protocol": {
     "id": "meta-intent",
@@ -51,8 +52,8 @@
       "id": "target.deepseek-harness",
       "kind": "git-checkout",
       "uri": "https://github.com/deepseek-ai/deepseek-harness.git",
-      "revision": "0a53fb55bea101816fa226bb964ae2bed71c343b",
-      "scope": "official dsh-v0.1.2-alpha.2 target selected for cold recomposition; no alpha.2 realization is accepted"
+      "revision": "ddefc45fbc7f8e46dd73185e68295696d1297887",
+      "scope": "official 0.1.6-alpha.2 clean reconstruction baseline; Web and removal acceptance pending"
     },
     {
       "id": "source.installation-map-review",

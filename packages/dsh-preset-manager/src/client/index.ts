@@ -1,23 +1,14 @@
 /**
  * dsh-preset-manager browser half.
  *
- * Two registrations over one shared store (historical storage key
- * `dsh.presetManager.v1`, explicit schema v2, one root
- * instance):
- * - `sidebar.workspaces.presetGroups` fills the patched ui-workspace child
- *   slot (the whole preset-mode tree: visible groups in order, hidden groups
- *   dimmed at the end, ungrouped bucket last);
- * - `conversation.hero.agentPreset` shadows the official new-session chip at
- *   priority -1 with the derived roster (visible presets only, display
- *   overrides applied, initialized from the explicit user default, and owns
- *   the only default write entry) — uninstalling the plugin restores the official chip.
+ * Preset metadata, group actions and the hero share one root display store.
+ * ui-workspace owns the Session tree; ui-agent-preset owns authoring and settings.
+ * The priority -1 hero shadow owns the plugin's only default write entry.
  *
  * The default lives in the user layer of the official `agent-presets.default`
  * setting. The ui-settings describe mirror projects default-only changes onto
  * the held roster; initial load and connection recovery own roster identity
- * refreshes. Zero new RPCs: roster reads, settings writes, and the official
- * hero stage→apply and preset-group connect→select→open flows are all
- * existing verbs (DESIGN.md §5).
+ * refreshes. Session selection and navigation use existing official services.
  */
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { ClientRemote } from '@deepseek-ai/dsh-api-remotes/client'
@@ -41,16 +32,21 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import { en, zh, type PresetManagerKey } from './locales.ts'
 import type { HostPreset, PresetManagerState, ProjectedPreset, RosterEntry, RosterSnapshot } from './roster.ts'
-import { planHide, planUnhide, shouldUnsetDefault } from './roster.ts'
-import { PresetGroups, type PresetGroupsInjected } from './PresetGroups.tsx'
-import { SeatChip, type SeatChipInjected, type SeatState } from './SeatChip.tsx'
+import { planHide, planUnhide } from './roster.ts'
+import { PresetGroups, PresetGroupActions, type PresetGroupsInjected } from './PresetGroups.tsx'
+import { SeatChip, SeatRoot, type SeatChipInjected, type SeatState } from './SeatChip.tsx'
 import { startPresetSession } from './start-session.ts'
 import { createPresetManagerStore, type PresetManagerBakedActions } from './stores.ts'
+import { installStyles } from './styles.ts'
 
 /** The agent-preset settings namespace on the host wire (stable official name). */
 const AGENT_PRESET_SETTINGS_NS = 'agent-presets'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
+  interface SlotMap {
+    /** Shared root-scoped display projection beneath the Session-maybe hero. */
+    'conversation.hero.agentPreset.manager': { kind: 'single'; scope: 'root'; owner: Record<never, never> }
+  }
   interface LocaleNamespaceMap {
     /** The preset tree and shadow chip copy. */
     presetManager: PresetManagerKey
@@ -129,7 +125,7 @@ async function clearDefaultPreset(
  * Roster lifecycle, default projection, and management sequencing. Pure
  * decisions live in roster.ts; this controller reserves full reads and
  * reconcile for lifecycle refreshes while settings writes and mirror updates
- * project onto the held roster (DESIGN.md §4.2).
+ * project onto the held roster.
  */
 class RosterController {
   /** Roster snapshot shared by the tree and the shadow chip. */
@@ -175,8 +171,16 @@ class RosterController {
     if (changed) this.set({ presets })
   }
 
-  /** Read roster and explicit user default, then reconcile the stored order (I1/I2). */
-  async load(actions?: PresetManagerBakedActions): Promise<void> {
+  /** Read roster and explicit user default, then reconcile stored display preferences. */
+  async load(actions?: PresetManagerBakedActions, refresh = false): Promise<void> {
+    if (!refresh) {
+      const current = this.store.getSnapshot()
+      if (current.status === 'ready') {
+        actions?.reconcileState(current.presets)
+        return
+      }
+      if (current.status === 'loading') return
+    }
     const generation = ++this.generation
     this.set({ status: 'loading', error: null })
     let presets: readonly ProjectedPreset[]
@@ -218,16 +222,12 @@ class RosterController {
     return undefined
   }
 
-  /** Hide a preset; the default one is rejected (I1), and I3 may unset the default. */
+  /** Hide a preset without writing official settings; the default one is rejected. */
   async hide(actions: PresetManagerBakedActions, state: PresetManagerState, id: string): Promise<PresetManagerKey | undefined> {
     const { presets } = this.store.getSnapshot()
     const plan = planHide(presets, state.hidden ?? [], id)
     if (!plan.ok) return 'hide.rejected'
     actions.setHidden(plan.hidden)
-    if (shouldUnsetDefault(presets, state.order, plan.hidden)) {
-      const failure = await clearDefaultPreset(this.remote, this.settings)
-      if (failure !== undefined) console.warn('preset default unset failed:', failure)
-    }
     return undefined
   }
 
@@ -257,6 +257,8 @@ class SeatController {
 
   private roster: readonly RosterEntry[] = []
   private sessionId: SessionId | undefined
+  /** Last observed Host choice; authoring can select through the official seat. */
+  private observedPreset: string | undefined
   /** A choice belongs to one page; an unbound choice follows its first Session. */
   private manualSelection: string | undefined
   /** Successful Remote result while the Session list projection catches up. */
@@ -268,6 +270,7 @@ class SeatController {
   constructor(
     private readonly remote: Pick<ClientRemote, 'agentPresets'>,
     private readonly currentSession: () => SeatSessionSummary | undefined,
+    private readonly recentPresets: () => readonly string[],
   ) {}
 
   private set(patch: Partial<SeatState>): void {
@@ -283,6 +286,7 @@ class SeatController {
       if (this.sessionId !== undefined) this.manualSelection = undefined
       this.appliedSelection = undefined
       this.sessionId = session?.id
+      this.observedPreset = presetOf(session)
       this.set({ current: presetOf(session) ?? '', error: null, busy: false })
     }
     return session
@@ -324,6 +328,13 @@ class SeatController {
     if (this.disposed) return
     const session = this.session()
     const projected = presetOf(session)
+    if (projected !== undefined && this.observedPreset !== undefined && projected !== this.observedPreset
+      && projected !== this.appliedSelection?.previous) {
+      // An official authoring or settings action can select this same blank Session.
+      this.generation++
+      this.manualSelection = projected
+    }
+    this.observedPreset = projected
     if (this.appliedSelection !== undefined && (projected === this.appliedSelection.id
       || (this.appliedSelection.previous !== undefined && projected !== this.appliedSelection.previous))) {
       this.appliedSelection = undefined
@@ -332,6 +343,7 @@ class SeatController {
     const desired = this.manualSelection
       ?? this.roster.find(entry => entry.isDefault)?.id
       ?? (this.roster.some(entry => entry.id === actual) ? actual : undefined)
+      ?? this.recentPresets().find(id => this.roster.some(entry => entry.id === id))
       ?? this.roster[0]?.id
     if (session === undefined) {
       this.set({ current: desired ?? '', busy: false })
@@ -396,6 +408,7 @@ export const inject = [
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
+  ctx.effect(installStyles, 'dsh-preset-manager: styles')
   const settings = ctx.settingsScope.describe()
   const controller = new RosterController(ctx.remote, settings)
   // One shared handle → the framework resolves ONE root instance both
@@ -413,7 +426,7 @@ export function apply(ctx: ClientContext): void {
       connectWorkspace: target => ctx.uiWorkspace.connectWorkspace(target),
       selectPreset: (sessionId, presetId) => ctx.remote.agentPresets.select(sessionId, presetId),
       acceptSelection: (sessionId, selected) => seatRef?.acceptSelection(sessionId, selected),
-      open: sessionId => ctx.sessions.open(sessionId),
+      open: sessionId => ctx.uiWorkspace.openSession(sessionId),
     }, id, workspaceId)
   }
 
@@ -427,7 +440,7 @@ export function apply(ctx: ClientContext): void {
   }), 'dsh-preset-manager: default projection')
 
   ctx.effect(() => ctx.on('connection/reset', () => {
-    void controller.load(currentActions)
+    void controller.load(currentActions, true)
   }), 'dsh-preset-manager: roster connection refresh')
 
   const treeInjected = (actions: PresetManagerBakedActions): PresetGroupsInjected => {
@@ -436,7 +449,6 @@ export function apply(ctx: ClientContext): void {
     return {
       hooks: { roster: controller.store },
       load: () => controller.load(actions),
-      open: (sessionId) => { ctx.sessions.open(sessionId) },
       startSessionByPreset: (id, workspaceId) => startSessionByPreset(id, workspaceId),
       hide: (state, id) => controller.hide(actions, state, id),
       unhide: (state, id) => controller.unhide(actions, state, id),
@@ -449,12 +461,19 @@ export function apply(ctx: ClientContext): void {
   ctx.slots.inject('sidebar.workspaces.presetGroups', () => ctx.slots.register(
     {
       name: 'sidebar.workspaces.presetGroups',
+      children: { 'sidebar.workspaces.presetGroups.tree': { kind: 'single', scope: 'root' } },
       store: presetStore,
       inject: treeInjected,
       locale: NS,
     },
     PresetGroups,
   ))
+  ctx.slots.inject('sidebar.workspaces.presetGroups.tree.actions', () => ctx.slots.register({
+    name: 'sidebar.workspaces.presetGroups.tree.actions',
+    store: presetStore,
+    inject: treeInjected,
+    locale: NS,
+  }, PresetGroupActions))
 
   // The shadow chip: same conversation scope as the official chip, lower
   // priority (legal shadow; uninstalling restores the official entry).
@@ -465,7 +484,7 @@ export function apply(ctx: ClientContext): void {
       scope.remote,
       (): SeatSessionSummary | undefined => {
         const state = scope.sessions.list.getSnapshot()
-        const summary = state.current === undefined ? undefined : state.byId[state.current]
+        const summary = Object.values(state.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)
         return summary === undefined
           ? undefined
           : {
@@ -476,6 +495,13 @@ export function apply(ctx: ClientContext): void {
               : { projectionValues: summary.projectionValues }),
           }
       },
+      () => Object.values(scope.sessions.list.getSnapshot().byId)
+        .filter(session => session.origin !== 'subagent')
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .flatMap(session => {
+          const id = presetOf(session)
+          return id === undefined ? [] : [id]
+        }),
     )
     seatRef = seatCtl
     scope.effect(() => {
@@ -504,6 +530,10 @@ export function apply(ctx: ClientContext): void {
         name: 'conversation.hero.agentPreset',
         // Shadow the official chip (priority 0) without replacing its entry.
         priority: -1,
+        children: { 'conversation.hero.agentPreset.manager': { kind: 'single', scope: 'root' } },
+      }, SeatRoot)
+      const seat = scope.slots.register({
+        name: 'conversation.hero.agentPreset.manager',
         store: presetStore,
         inject: seatInjected,
         locale: NS,
@@ -511,6 +541,7 @@ export function apply(ctx: ClientContext): void {
       return () => {
         stop()
         seatCtl.dispose()
+        seat()
         chip()
         if (seatRef === seatCtl) seatRef = undefined
       }

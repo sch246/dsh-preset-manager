@@ -1,982 +1,592 @@
-diff --git a/packages/api/session-controller/README.i18n.yaml b/packages/api/session-controller/README.i18n.yaml
-index fc66cdfceb..f7364f3b28 100644
---- a/packages/api/session-controller/README.i18n.yaml
-+++ b/packages/api/session-controller/README.i18n.yaml
-@@ -5,2 +5,2 @@
--README.md: 689635b83bce71e3aecfedf371685a24bede55ab
--README.zh.md: 68da7db60b38aca1b72c991005438ced45b348ea
-+README.md: 3990f4fa1db7165cc00b9fac1f1b520cd8788a18
-+README.zh.md: ca4b0e64bc0a47de9f70e7554394b650959f4e48
-diff --git a/packages/api/session-controller/README.md b/packages/api/session-controller/README.md
-index 689635b83b..3990f4fa1d 100644
---- a/packages/api/session-controller/README.md
-+++ b/packages/api/session-controller/README.md
-@@ -28 +28 @@ History pages and follow opening snapshots carry a discriminated `SessionHistory
--Each endpoint states its activation policy. List, search, attachment, history pages, log following, skill discovery, and workspace-path opening can inspect persistence without activating an Agent; `canOpenWorkspacePath()` reports native-opening availability without addressing a Session. Queue mutation and cancellation require live state; model, rename, prompt, and file-reference operations may resolve or resume an ordinary Session. Create and fork are the only operations that create a new Agent directly. The skill catalog instead uses a live Agent when present or the recorded preset's standing scope when cold, so listing never starts an Agent.
-+Each endpoint states its activation policy. List, search, attachment, history pages, log following, skill discovery, and workspace-path opening can inspect persistence without activating an Agent; `canOpenWorkspacePath()` reports native-opening availability without addressing a Session. Queue mutation and cancellation require live state; model, rename, prompt, and file-reference operations may resolve or resume an ordinary Session. Create and fork are the only operations that create a new Agent directly. Selecting a preset for a cold blank Session is one activation transaction: the target composition mounts before Agent publication and the committed selection is then logged. A selection waiting on an unrelated activation reuses its success and retries with the requested target after its failure. The skill catalog instead uses a live Agent when present or the recorded preset's standing scope when cold, so listing never starts an Agent.
-diff --git a/packages/api/session-controller/README.zh.md b/packages/api/session-controller/README.zh.md
-index 68da7db60b..ca4b0e64bc 100644
---- a/packages/api/session-controller/README.zh.md
-+++ b/packages/api/session-controller/README.zh.md
-@@ -28 +28 @@ kind: "package-reference"
--每个 endpoint 都声明自己的激活策略。列表、搜索、附件、历史页、日志跟随、skill 发现和工作区路径打开可以在不激活 Agent 的情况下检查 persistence；`canOpenWorkspacePath()` 无需指定 Session 即可报告原生打开能力。queue 变更与取消要求 live 状态；模型、重命名、prompt 和文件引用操作可以解析或恢复普通 Session。只有 create 与 fork 会直接创建新 Agent。skill 目录则优先使用已有 live Agent，否则使用所记录 preset 的常驻 scope，因此列表查询绝不会启动 Agent。
-+每个 endpoint 都声明自己的激活策略。列表、搜索、附件、历史页、日志跟随、skill 发现和工作区路径打开可以在不激活 Agent 的情况下检查 persistence；`canOpenWorkspacePath()` 无需指定 Session 即可报告原生打开能力。queue 变更与取消要求 live 状态；模型、重命名、prompt 和文件引用操作可以解析或恢复普通 Session。只有 create 与 fork 会直接创建新 Agent。为冷空白 Session 选择 preset 是一项激活事务：目标组装在 Agent 发布前挂载，随后记录已提交的选择。等待无关激活的选择会复用其成功结果，并在其失败后以请求目标重试。skill 目录则优先使用已有 live Agent，否则使用所记录 preset 的常驻 scope，因此列表查询绝不会启动 Agent。
-diff --git a/packages/api/session-controller/src/agent.ts b/packages/api/session-controller/src/agent.ts
-index c17929af5c..fe3cbcb2d8 100644
---- a/packages/api/session-controller/src/agent.ts
-+++ b/packages/api/session-controller/src/agent.ts
-@@ -168,0 +169,69 @@ export class ApiSessionAgentController {
-+  // @meta-intent:begin dsh-preset-manager session.agentPresetSelection
-+  /**
-+   * Select a preset for one blank live or persisted ordinary Session.
-+   * A cold Session is first published with the target composition, so lookup
-+   * cannot resume its previously recorded preset before the selection runs.
-+   * @param sessionId - Session identity whose Agent owns the selection.
-+   * @param agentPreset - target preset id.
-+   * @returns the preset id committed to the Session.
-+   */
-+  async selectPreset(sessionId: SessionId, agentPreset: string): Promise<string> {
-+    if (agentPreset.length === 0) {
-+      throw new RemoteError('gateway/bad-request', 'agentPreset must be a non-empty string', {})
-+    }
-+    const presets = this.ctx.get('agentPresets')
-+    if (presets === undefined) {
-+      throw new RemoteError(
-+        'gateway/internal',
-+        'agent preset selection is unavailable: this deployment mounts no agent-presets service',
-+        {},
-+      )
-+    }
-+    while (true) {
-+      const live = this.liveAgent(sessionId)
-+      if (live !== undefined) {
-+        if ('error' in live) throw live.error
-+        return presets.select(live.agent, agentPreset)
-+      }
-+      const attached = this.ctx.sessions.get(sessionId)
-+      if (attached !== undefined && hasApiSessionSubagentOwner(this.ctx, attached, undefined)) {
-+        throw apiSessionSubagentOwnershipError(sessionId)
-+      }
-+
-+      let resume = this.resumes.get(sessionId)
-+      const ownsResume = resume === undefined
-+      if (resume === undefined) {
-+        resume = this.resume(sessionId, undefined, agentPreset)
-+          .finally(() => { this.resumes.delete(sessionId) })
-+        this.resumes.set(sessionId, resume)
-+      }
-+      try {
-+        const agent = await resume
-+        if (!ownsResume) return presets.select(agent, agentPreset)
-+        return this.presetForSession(agent.session) ?? agentPreset
-+      } catch (error: unknown) {
-+        if (ownsResume && error instanceof RemoteError) throw error
-+        if (!ownsResume
-+          && !(error instanceof ApiSessionNotFound)
-+          && !(error instanceof ApiSessionSubagentOwnership)) {
-+          const raced = this.liveAgent(sessionId)
-+          if (raced === undefined) continue
-+          if ('error' in raced) throw raced.error
-+          return presets.select(raced.agent, agentPreset)
-+        }
-+        if (error instanceof ApiSessionNotFound) {
-+          throw new RemoteError('session/not-found', error.message, { sessionId })
-+        }
-+        if (error instanceof ApiSessionSubagentOwnership) {
-+          throw apiSessionSubagentOwnershipError(error.sessionId)
-+        }
-+        throw new RemoteError(
-+          'gateway/internal',
-+          `resume failed for session "${sessionId}": ${String(error)}`,
-+          {},
-+        )
-+      }
-+    }
-+  }
-+  // @meta-intent:end dsh-preset-manager session.agentPresetSelection
-+
-@@ -393,2 +462,6 @@ export class ApiSessionAgentController {
--  private async resume(sessionId: SessionId, supplied?: SessionObservation): Promise<Agent> {
--    if (supplied !== undefined) return this.resumeObserved(sessionId, supplied)
-+  private async resume(
-+    sessionId: SessionId,
-+    supplied?: SessionObservation,
-+    selectedPreset?: string,
-+  ): Promise<Agent> {
-+    if (supplied !== undefined) return this.resumeObserved(sessionId, supplied, selectedPreset)
-@@ -397 +470 @@ export class ApiSessionAgentController {
--      return await this.resumeObserved(sessionId, observation)
-+      return await this.resumeObserved(sessionId, observation, selectedPreset)
-@@ -409,0 +483 @@ export class ApiSessionAgentController {
-+    selectedPreset?: string,
-@@ -417 +491,12 @@ export class ApiSessionAgentController {
--    const composition = await this.composeAgent(this.presetForObservation(observation))
-+    if (selectedPreset !== undefined) {
-+      if (observation.events.some(event => event.type === 'turn/start')) {
-+        throw new RemoteError(
-+          'agent-preset/locked',
-+          `session "${sessionId}" has already started; its agent preset is fixed`,
-+          { sessionId, agentPreset: selectedPreset },
-+        )
-+      }
-+    }
-+    const composition = await this.composeAgent(
-+      selectedPreset ?? this.presetForObservation(observation),
-+    )
-@@ -423 +508 @@ export class ApiSessionAgentController {
--    return (await this.ctx.agents.resume({
-+    const agent = (await this.ctx.agents.resume({
-@@ -427,0 +513,7 @@ export class ApiSessionAgentController {
-+    if (selectedPreset !== undefined) {
-+      if (composition.agentPreset === undefined) {
-+        throw new Error('api-session: selected preset composition returned no preset identity')
-+      }
-+      agent.session.append('agent-preset/selected', { agentPreset: composition.agentPreset })
-+    }
-+    return agent
-diff --git a/packages/api/session-controller/src/index.ts b/packages/api/session-controller/src/index.ts
-index 572f895754..8e1e526fdf 100644
---- a/packages/api/session-controller/src/index.ts
-+++ b/packages/api/session-controller/src/index.ts
-@@ -21,0 +22,3 @@ import { installModelSelectionProjection } from './model-selection-projection.ts
-+// @meta-intent:begin dsh-preset-manager session.agentPresetSelectionAssembly
-+import { SessionAgentPresets } from './preset-selection.ts'
-+// @meta-intent:end dsh-preset-manager session.agentPresetSelectionAssembly
-@@ -57,0 +61 @@ export { SessionSkillCatalog } from './skill-catalog.ts'
-+export { SessionAgentPresets } from './preset-selection.ts'
-@@ -134,0 +139,3 @@ export class SessionController extends TypertRemoteService {
-+    // @meta-intent:begin dsh-preset-manager session.agentPresetSelectionAssembly
-+    ctx.plugin(SessionAgentPresets)
-+    // @meta-intent:end dsh-preset-manager session.agentPresetSelectionAssembly
-@@ -184,0 +192,12 @@ export class SessionController extends TypertRemoteService {
-+  /**
-+   * Select one blank Session's Agent preset through its activation transaction.
-+   * @param sessionId - live or persisted ordinary Session identity.
-+   * @param agentPreset - target preset id.
-+   * @returns the preset id committed to the Session.
-+   */
-+  // @meta-intent:begin dsh-preset-manager session.agentPresetSelectionAssembly
-+  selectAgentPreset(sessionId: SessionId, agentPreset: string): Promise<string> {
-+    return this.agents.selectPreset(sessionId, agentPreset)
-+  }
-+  // @meta-intent:end dsh-preset-manager session.agentPresetSelectionAssembly
-+
-diff --git a/packages/api/session-controller/src/list.ts b/packages/api/session-controller/src/list.ts
-index ab72da1c92..60127835d7 100644
---- a/packages/api/session-controller/src/list.ts
-+++ b/packages/api/session-controller/src/list.ts
-@@ -168 +168,3 @@ export class ApiSessionList {
--    const projections = cached?.values.sessionListMetadata?.blank === false
-+    // @meta-intent:begin dsh-preset-manager session.list.backfillIncompleteProjections
-+    const projections = cached?.complete !== false
-+      && cached?.values.sessionListMetadata?.blank === false
-@@ -170,0 +173 @@ export class ApiSessionList {
-+    // @meta-intent:end dsh-preset-manager session.list.backfillIncompleteProjections
-@@ -205 +208,6 @@ export class ApiSessionList {
--      const block = observation.projections
-+      // A prepared observation owns the exact complete event prefix. Passing
-+      // it back through the cache repairs missing current projection rows.
-+      const cache = this.ctx.get('sessionProjectionCache')
-+      const block = observation.source === 'prepared' && cache !== undefined
-+        ? cache.coldSnapshot(observation.header, observation.events)
-+        : observation.projections
-@@ -329 +337 @@ export class ApiSessionList {
--  ): SessionProjectionHints | undefined {
-+  ): (SessionProjectionHints & { readonly complete?: boolean }) | undefined {
-@@ -336,0 +345,3 @@ export class ApiSessionList {
-+          ...'complete' in block && typeof block.complete === 'boolean'
-+            ? { complete: block.complete }
-+            : {},
-diff --git a/packages/api/session-controller/tsconfig.host.json b/packages/api/session-controller/tsconfig.host.json
-index a48fcb83a5..57dd995a82 100644
---- a/packages/api/session-controller/tsconfig.host.json
-+++ b/packages/api/session-controller/tsconfig.host.json
-@@ -20,0 +21 @@
-+    "src/preset-selection.ts",
 diff --git a/packages/client/ui-workspace/README.i18n.yaml b/packages/client/ui-workspace/README.i18n.yaml
-index e38ffc8795..a82e2e2fec 100644
+index 0bdecf2b08..3f6866b938 100644
 --- a/packages/client/ui-workspace/README.i18n.yaml
 +++ b/packages/client/ui-workspace/README.i18n.yaml
 @@ -5,2 +5,2 @@
--README.md: 90684b959eb1b873201497ee9069a7f3504af991
--README.zh.md: 50fb8e507febf8fca8f2b2aca02a768f3b67a02f
-+README.md: a29e02661af6c5cf5f35180a1a366426a261d20a
-+README.zh.md: 2a4613ccf83f1d601bfd7ffa18e2ae224f9d2693
+-README.md: 3fbbf52fd5fabca3416b7fe566f579f4a74dd3f2
+-README.zh.md: 04b0565f8fc17f183fd9c1b1b48a7edbd1ba32ba
++README.md: bde5d089da7a71ee0eeeb667ed8fca5eb5511f10
++README.zh.md: a55cb5b31410d088e32af2ee01b119c407ad9d65
 diff --git a/packages/client/ui-workspace/README.md b/packages/client/ui-workspace/README.md
-index 90684b959e..a29e02661a 100644
+index 3fbbf52fd5..bde5d089da 100644
 --- a/packages/client/ui-workspace/README.md
 +++ b/packages/client/ui-workspace/README.md
-@@ -12 +12 @@ English | [中文](README.zh.md)
--`dsh-client-ui-workspace` is the shared Workspace browser and picker of the dsh web client: users browse grouped or flat Session rows in the sidebar, pick a Workspace for a new session from the Session Intent hero, and manage Workspaces and Sessions with add, rename, reorder, search, fork, and archive actions; the same Workspace menu and add flow serve both surfaces. Pending user interactions surface as amber warning dots, active Schedule projections surface as non-interactive alarm markers in ordinary and search rows, and the shared sidebar projection hides subagent-origin sessions. Distinct canonical paths remain separate id-keyed Workspaces, and adding a folder goes through a directory-flow child hole that a composed picker package's client half fills.
-+`dsh-client-ui-workspace` is the shared Workspace browser and picker of the dsh web client: users browse grouped or flat Session rows in the sidebar, pick a Workspace for a new session from the Session Intent hero, and manage Workspaces and Sessions with add, rename, reorder, search, fork, and archive actions; the same Workspace menu and add flow serve both surfaces. Pending user interactions surface as amber warning dots, active Schedule projections surface as non-interactive alarm markers in ordinary and search rows, and the shared sidebar projection hides subagent-origin sessions. Distinct canonical paths remain separate id-keyed Workspaces, and adding a folder goes through a directory-flow child hole that a composed picker package's client half fills. The optional preset grouping child receives the same Session derivation, row presentation, overflow control, and required Session actions, so an alternate grouping does not replace official row behavior.
+@@ -35,0 +36,2 @@ Use the sidebar to browse Workspaces and their Sessions, reorder them, and start
++An optional preset manager can contribute **Agent preset** grouping. It supplies display labels, visibility, group order, and group actions through `sidebar.workspaces.presetGroups`; its `tree` child uses this package's Session projection, rows, expansion, overflow, drag handling, and browser-local view store. Session rename, fork, archive, search, and reveal remain browser-owned. Unresolved preset identities appear under Ungrouped. Preset rows include a shrinking Workspace label before the non-shrinking relative time. Removing the contribution restores Workspace grouping when the saved mode is unavailable.
++
+@@ -78 +80 @@ Each registration declares a **directory-flow child hole** (`single` kind: `conv
+-Once the Workspace list baseline is ready, browser-persisted expansion and manual Session-order records retain only current Workspace ids plus Ungrouped and the flat-list account. `WorkspaceView.sessionIds` supplies real-Workspace membership, not Session display order. View actions require the current account orders explicitly. Flat-list membership and ordering use Session ids; row rendering adds status indicators once. Entering Manual snapshots every active account from the current display; reconciliation retains saved members that still belong to the account, removes departed members, and appends newly known members by recency. A new membership entry without a Session summary is omitted until that summary arrives, while an already saved slot survives a temporarily missing summary. During Workspace reconnection, Manual records an observed blank Session at the front of its saved flat and known group orders without removing other saved members; full membership reconciliation waits for the Workspace baseline. This reconciliation remains mounted while the sidebar is a rail or search replaces its body. Last updated derives directly from each current list snapshot without reading or writing saved positions; equal timestamps use Session ids as a stable tie-break. The shared sidebar projection hides rows whose durable Session summary has `origin: 'subagent'`, and each visible ordinary row inherits the blue activity indicator while any descendant reached through uninterrupted subagent-origin lineage is running. The same pure derivation reads the Schedule key from list projection values for grouped, flat, and search nodes; the package uses only the type-only `@deepseek-ai/dsh-schedule/client` dependency and does not import the Schedule runtime or `ui-schedule`.
++Once the Workspace list baseline is ready, browser-persisted expansion and manual Session-order records retain current Workspace ids, Ungrouped, the flat-list account, and contributed `preset:` accounts. `WorkspaceView.sessionIds` supplies real-Workspace membership, not Session display order. View actions require the current account orders explicitly. Flat-list membership and ordering use Session ids; row rendering adds status indicators once. Entering Manual snapshots every active account from the current display; reconciliation retains saved members that still belong to the account, removes departed members, and appends newly known members by recency. A new membership entry without a Session summary is omitted until that summary arrives, while an already saved slot survives a temporarily missing summary. During Workspace reconnection, Manual records an observed blank Session at the front of its saved flat and known group orders without removing other saved members; full membership reconciliation waits for the Workspace baseline. This reconciliation remains mounted while the sidebar is a rail or search replaces its body. Last updated derives directly from each current list snapshot without reading or writing saved positions; equal timestamps use Session ids as a stable tie-break. The shared sidebar projection hides rows whose durable Session summary has `origin: 'subagent'`, and each visible ordinary row inherits the blue activity indicator while any descendant reached through uninterrupted subagent-origin lineage is running. The same pure derivation reads the Schedule key from list projection values for grouped, flat, and search nodes; the package uses only the type-only `@deepseek-ai/dsh-schedule/client` dependency and does not import the Schedule runtime or `ui-schedule`.
 diff --git a/packages/client/ui-workspace/README.zh.md b/packages/client/ui-workspace/README.zh.md
-index 50fb8e507f..2a4613ccf8 100644
+index 04b0565f8f..a55cb5b314 100644
 --- a/packages/client/ui-workspace/README.zh.md
 +++ b/packages/client/ui-workspace/README.zh.md
-@@ -12 +12 @@ kind: "package-reference"
--`dsh-client-ui-workspace` 是 dsh Web 客户端的共享 Workspace 浏览器与选择器：用户在侧边栏浏览分组或扁平的 Session 行，在 Session Intent 主视觉区为新会话选择 Workspace，并可用添加、重命名、重排序、搜索、fork 与归档操作管理 Workspace 与 Session；两个界面共用同一套 Workspace 菜单与添加流程。待处理的用户交互以琥珀色警告点呈现，活动 Schedule projection 会在普通行与搜索结果中显示不可交互的闹钟，共享侧边栏投影还会隐藏 subagent 来源的会话。不同的规范化路径仍作为由 id 区分的独立 Workspace；添加文件夹走目录流子 slot，由组合的选择器包 client half 填充。
-+`dsh-client-ui-workspace` 是 dsh Web 客户端的共享 Workspace 浏览器与选择器：用户在侧边栏浏览分组或扁平的 Session 行，在 Session Intent 主视觉区为新会话选择 Workspace，并可用添加、重命名、重排序、搜索、fork 与归档操作管理 Workspace 与 Session；两个界面共用同一套 Workspace 菜单与添加流程。待处理的用户交互以琥珀色警告点呈现，活动 Schedule projection 会在普通行与搜索结果中显示不可交互的闹钟，共享侧边栏投影还会隐藏 subagent 来源的会话。不同的规范化路径仍作为由 id 区分的独立 Workspace；添加文件夹走目录流子 slot，由组合的选择器包 client half 填充。可选的 preset 分组子项会收到同一份 Session 派生、行呈现、溢出控件与必需 Session 操作，因此替代分组不会替换官方行行为。
+@@ -35,0 +36,2 @@ kind: "package-reference"
++可选的预设管理器可贡献**按预设**分组。它通过 `sidebar.workspaces.presetGroups` 提供显示名称、可见性、组顺序与组操作；其 `tree` 子项使用本包的会话投影、行、展开、溢出、拖动处理与浏览器本地视图存储。会话重命名、分叉、归档、搜索与结果定位仍由浏览器负责。无法解析的预设身份进入未分组。预设行在不可收缩的相对时间之前显示可收缩的工作区标签。移除贡献后，如果保存的分组方式不可用，浏览器恢复按工作区分组。
++
+@@ -78 +80 @@ Session 行渲染运行时的实时 `pendingInteraction` 分类：审批显示**
+-Workspace 列表基线就绪后，浏览器持久化的展开状态和手动 Session 顺序记录只保留当前 Workspace id、Ungrouped 和单列表记账。`WorkspaceView.sessionIds` 提供真实 Workspace 的成员关系，而不提供 Session 显示顺序。视图操作要求显式传入当前各记账的顺序。单列表的成员筛选和排序使用 Session id，行渲染只计算一次状态指示。进入手动排序会从当前显示结果一次性记录每个有效记账；对账会保留仍属于该记账的已保存成员、移除已经离开的成员，并按最近更新时间追加新发现的成员。尚无 Session 摘要的新成员会等摘要到达后再加入，而已经保存的位置在摘要暂时缺失时仍会保留。Workspace 重连期间，手动排序会将已观察到的空白 Session 记录到已保存的单列表及已知分组顺序首位，不移除其他已保存成员；完整成员对账等待 Workspace 基线到齐。即使侧边栏收成窄栏或搜索替代列表主体，这项对账也保持挂载。最近更新直接从每份当前列表快照派生，不读取或写入已保存位置；时间相同时按 Session id 稳定排序。共享侧边栏投影会隐藏持久化 Session 摘要中带有 `origin: 'subagent'` 的行；每个可见普通行都会在经不间断的 subagent 谱系可达的任一后代运行时继承蓝色活动指示器。同一项纯派生逻辑还会为分组、平铺与搜索节点读取列表 projection value 中的 Schedule key；本包只使用纯类型依赖 `@deepseek-ai/dsh-schedule/client`，不会导入 Schedule 运行时或 `ui-schedule`。
++Workspace 列表基线就绪后，浏览器持久化的展开状态和手动 Session 顺序记录保留当前 Workspace id、Ungrouped、单列表记账和贡献的 `preset:` 记账。`WorkspaceView.sessionIds` 提供真实 Workspace 的成员关系，而不提供 Session 显示顺序。视图操作要求显式传入当前各记账的顺序。单列表的成员筛选和排序使用 Session id，行渲染只计算一次状态指示。进入手动排序会从当前显示结果一次性记录每个有效记账；对账会保留仍属于该记账的已保存成员、移除已经离开的成员，并按最近更新时间追加新发现的成员。尚无 Session 摘要的新成员会等摘要到达后再加入，而已经保存的位置在摘要暂时缺失时仍会保留。Workspace 重连期间，手动排序会将已观察到的空白 Session 记录到已保存的单列表及已知分组顺序首位，不移除其他已保存成员；完整成员对账等待 Workspace 基线到齐。即使侧边栏收成窄栏或搜索替代列表主体，这项对账也保持挂载。最近更新直接从每份当前列表快照派生，不读取或写入已保存位置；时间相同时按 Session id 稳定排序。共享侧边栏投影会隐藏持久化 Session 摘要中带有 `origin: 'subagent'` 的行；每个可见普通行都会在经不间断的 subagent 谱系可达的任一后代运行时继承蓝色活动指示器。同一项纯派生逻辑还会为分组、平铺与搜索节点读取列表 projection value 中的 Schedule key；本包只使用纯类型依赖 `@deepseek-ai/dsh-schedule/client`，不会导入 Schedule 运行时或 `ui-schedule`。
 diff --git a/packages/client/ui-workspace/src/client/contract/slots.ts b/packages/client/ui-workspace/src/client/contract/slots.ts
-index df17251..4510ae2 100644
+index baa263b1a6..9723f47bee 100644
 --- a/packages/client/ui-workspace/src/client/contract/slots.ts
 +++ b/packages/client/ui-workspace/src/client/contract/slots.ts
-@@ -24,0 +25 @@
-+import type { ReactNode } from 'react'
-@@ -30 +31 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
--import type { SessionSearchResultItem } from '@deepseek-ai/dsh-api-session-controller/client'
-+import type { SessionListState, SessionSearchResultItem } from '@deepseek-ai/dsh-api-session-controller/client'
-@@ -33,0 +35 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
-+import type { SessionPendingInteractionSnapshot } from '@deepseek-ai/dsh-client-ui-session/client'
-@@ -34,0 +37 @@ import type { createWorkspaceViewStore } from '../stores.ts'
-+import type { GroupNode, SessionNode } from '../tree.ts'
-@@ -59,0 +63,4 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
-+    // @meta-intent:begin dsh-preset-manager sidebar.workspaces.presetGroups
-+    /** Alternate preset-group body under the official Workspace browser. */
-+    'sidebar.workspaces.presetGroups': { kind: 'single'; scope: 'root'; owner: PresetGroupsOwnerProps }
-+    // @meta-intent:end dsh-preset-manager sidebar.workspaces.presetGroups
-@@ -62,0 +70,65 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
-+// @meta-intent:begin dsh-preset-manager workspace.rows.alternateGrouping
-+/** Required Session actions retained by every alternate grouping occupant. */
-+export interface PresetSessionActions {
-+  /** Open the official Session rename dialog. */
-+  onRename: (sessionId: SessionId, currentTitle: string) => void
-+  /** Fork one Session through the official browser action. */
-+  onFork: (sessionId: SessionId) => void
-+  /** Archive one Session through the official browser action. */
-+  onArchive: (sessionId: SessionId) => void
+@@ -35,0 +36,23 @@ import type { createWorkspaceViewStore } from '../stores.ts'
++// @meta-intent:begin dsh-preset-manager workspace.presetGroups
++/** Display-only preset group contributed by a preset manager, in complete display order. */
++export interface PresetGroupView {
++  id: string
++  label: string
++  hidden: boolean
 +}
 +
-+/** Host-owned Session derivation and row renderers exposed to preset grouping. */
-+export interface PresetRowsOwner {
-+  /** Derive the official visible flat Session projection. */
-+  deriveSessions: (
-+    list: SessionListState,
-+    archivedSessionIds: readonly SessionId[],
-+    pendingInteractions: SessionPendingInteractionSnapshot,
-+  ) => readonly SessionNode[]
-+  /** Resolve the compact fallback label for a Session cwd. */
-+  workspaceLabel: (cwd: string | undefined) => string
-+  /** Render one complete project section with official drag hit testing. */
-+  renderProjectGroup: (input: {
-+    children: ReactNode
-+    drag?: {
-+      active: boolean
-+      marker: 'before' | 'after' | null
-+      hover: (half: 'before' | 'after') => void
-+      drop: (half: 'before' | 'after') => void
-+    }
-+  }) => ReactNode
-+  /** Render an official project row with alternate metadata and actions. */
-+  renderProjectRow: (input: {
-+    group: GroupNode
-+    label: string
-+    muted?: boolean
-+    meta?: ReactNode
-+    rowActions?: ReactNode
-+    drag?: { start: () => void; end: () => void }
-+    onToggle: () => void
-+  }) => ReactNode
-+  /** Render official group Sessions with persisted ordering, drag handling and overflow. */
-+  renderSessions: (input: {
-+    groupKey: string
-+    list: SessionListState
-+    /** Complete group membership, including rows hidden by search or collapse. */
-+    sessions: readonly SessionNode[]
-+    visibleIds: readonly SessionId[]
-+    expanded: boolean
-+    meta: (id: SessionId) => string | undefined
-+    onOpen: (sessionId: SessionId) => void
-+  } & PresetSessionActions) => ReactNode
-+}
-+
-+/** Owner facts supplied to the alternate preset grouping occupant. */
++/** Browser-owned Session actions shared with the preset grouping adapter. */
 +export interface PresetGroupsOwnerProps {
-+  /** Current normalized browser query; the occupant filters preset and Session titles. */
-+  query: string
-+  /** Official Session derivation and row presentation authority. */
-+  rows: PresetRowsOwner
-+  /** Required ordinary Session row actions. */
-+  sessionActions: PresetSessionActions
++  onSessionRename: (sessionId: SessionId, title: string) => void
++  onSessionArchive: (sessionId: SessionId) => void
++  revealSessionId?: SessionId | undefined
++  onSessionRevealed: (sessionId: SessionId) => void
 +}
-+// @meta-intent:end dsh-preset-manager workspace.rows.alternateGrouping
 +
-@@ -150 +222,3 @@ export type WorkspaceBrowserProps =
++/** Preset metadata consumed by the official Session tree. */
++export interface PresetTreeOwnerProps extends PresetGroupsOwnerProps {
++  groups: readonly PresetGroupView[]
++  moveGroup: (id: string, beforeId: string | undefined) => void
++}
++// @meta-intent:end dsh-preset-manager workspace.presetGroups
++
+@@ -55,0 +79,6 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
++    /** Optional preset grouping adapter; its occupant declares the official tree child. */
++    'sidebar.workspaces.presetGroups': { kind: 'single'; scope: 'root'; owner: PresetGroupsOwnerProps }
++    /** Official Session tree, supplied with display-only preset metadata. */
++    'sidebar.workspaces.presetGroups.tree': { kind: 'single'; scope: 'root'; owner: PresetTreeOwnerProps }
++    /** Preset-owned actions inside an official group header. */
++    'sidebar.workspaces.presetGroups.tree.actions': { kind: 'single'; scope: 'root'; owner: { presetId: string } }
+@@ -91,0 +121,2 @@ export type WorkspaceBrowserInjected = {
++    /** Whether a preset grouping adapter is mounted. */
++    presetGroups: HostObservable<boolean>
+@@ -144 +175 @@ export type WorkspaceBrowserProps =
 -  & PropsRenderSlots<'sidebar.workspaces.directoryFlow'>
-+  // @meta-intent:begin dsh-preset-manager workspace.browser.presetChild
 +  & PropsRenderSlots<'sidebar.workspaces.directoryFlow' | 'sidebar.workspaces.presetGroups'>
-+  // @meta-intent:end dsh-preset-manager workspace.browser.presetChild
 diff --git a/packages/client/ui-workspace/src/client/index.ts b/packages/client/ui-workspace/src/client/index.ts
-index 7c8e1108dc..93e691d8cb 100644
+index 514ddd9e92..421b566198 100644
 --- a/packages/client/ui-workspace/src/client/index.ts
 +++ b/packages/client/ui-workspace/src/client/index.ts
-@@ -34,0 +35,3 @@ export type {
-+  // @meta-intent:begin dsh-preset-manager workspace.rows.alternateGroupingExports
-+  PresetGroupsOwnerProps, PresetRowsOwner, PresetSessionActions,
-+  // @meta-intent:end dsh-preset-manager workspace.rows.alternateGroupingExports
-@@ -36,0 +40,3 @@ export type {
-+// @meta-intent:begin dsh-preset-manager workspace.rows.alternateGroupingExports
-+export type { GroupNode, SessionNode } from './tree.ts'
-+// @meta-intent:end dsh-preset-manager workspace.rows.alternateGroupingExports
-@@ -141 +147,6 @@ export function apply(ctx: Context): void {
+@@ -29 +29 @@ import { createWorkspaceViewStore } from './stores.ts'
+-import { WorkspaceBrowser } from './rows/WorkspaceBrowser.tsx'
++import { WorkspaceBrowser, PresetSessionTree } from './rows/WorkspaceBrowser.tsx'
+@@ -36,0 +37 @@ export type {
++  PresetGroupView, PresetGroupsOwnerProps, PresetTreeOwnerProps,
+@@ -104,0 +106,5 @@ export function apply(ctx: Context): void {
++  const presetGroups: HostObservable<boolean> = {
++    getSnapshot: () => ctx.slots.entries('sidebar.workspaces.presetGroups').length > 0,
++    subscribe: listener => ctx.slots.subscribe('sidebar.workspaces.presetGroups', listener),
++  }
++  const viewStore = createWorkspaceViewStore()
+@@ -136 +142 @@ export function apply(ctx: Context): void {
+-    hooks: { directoryFlow: browserFlowSource, hostInfo },
++    hooks: { directoryFlow: browserFlowSource, hostInfo, presetGroups },
+@@ -147,2 +153,5 @@ export function apply(ctx: Context): void {
 -      children: { 'sidebar.workspaces.directoryFlow': { kind: 'single', scope: 'root' } },
+-      store: createWorkspaceViewStore(),
 +      children: {
 +        'sidebar.workspaces.directoryFlow': { kind: 'single', scope: 'root' },
-+        // @meta-intent:begin dsh-preset-manager sidebar.workspaces.presetGroups
 +        'sidebar.workspaces.presetGroups': { kind: 'single', scope: 'root' },
-+        // @meta-intent:end dsh-preset-manager sidebar.workspaces.presetGroups
 +      },
++      store: viewStore,
+@@ -153,0 +163,9 @@ export function apply(ctx: Context): void {
++  // @meta-intent:begin dsh-preset-manager workspace.presetTreeRegistration
++  ctx.slots.inject('sidebar.workspaces.presetGroups.tree', () => ctx.slots.register({
++    name: 'sidebar.workspaces.presetGroups.tree',
++    children: { 'sidebar.workspaces.presetGroups.tree.actions': { kind: 'single', scope: 'root' } },
++    store: viewStore,
++    inject: browserInjected,
++    locale: NS,
++  }, PresetSessionTree))
++  // @meta-intent:end dsh-preset-manager workspace.presetTreeRegistration
 diff --git a/packages/client/ui-workspace/src/client/locales.ts b/packages/client/ui-workspace/src/client/locales.ts
-index af0f535b68..8f3a3338e2 100644
+index 9160d9194a..5ea90774a1 100644
 --- a/packages/client/ui-workspace/src/client/locales.ts
 +++ b/packages/client/ui-workspace/src/client/locales.ts
-@@ -12,0 +13,3 @@ export const zh = {
-+  // @meta-intent:begin dsh-preset-manager workspace.groupBy.presetLabels
-+  'section.presets': '预设',
-+  // @meta-intent:end dsh-preset-manager workspace.groupBy.presetLabels
-@@ -16,0 +20,3 @@ export const zh = {
-+  // @meta-intent:begin dsh-preset-manager workspace.groupBy.presetLabels
+@@ -17,0 +18,3 @@ export const zh = {
++  // @meta-intent:begin dsh-preset-manager workspace.presetGroups
 +  'groupBy.preset': '按预设',
-+  // @meta-intent:end dsh-preset-manager workspace.groupBy.presetLabels
-@@ -82,0 +89,3 @@ export const en = {
-+  // @meta-intent:begin dsh-preset-manager workspace.groupBy.presetLabels
-+  'section.presets': 'Presets',
-+  // @meta-intent:end dsh-preset-manager workspace.groupBy.presetLabels
-@@ -86,0 +96,3 @@ export const en = {
-+  // @meta-intent:begin dsh-preset-manager workspace.groupBy.presetLabels
-+  'groupBy.preset': 'By preset',
-+  // @meta-intent:end dsh-preset-manager workspace.groupBy.presetLabels
++  // @meta-intent:end dsh-preset-manager workspace.presetGroups
+@@ -88,0 +92,3 @@ export const en = {
++  // @meta-intent:begin dsh-preset-manager workspace.presetGroups
++  'groupBy.preset': 'Agent preset',
++  // @meta-intent:end dsh-preset-manager workspace.presetGroups
+diff --git a/packages/client/ui-workspace/src/client/preset-tree.ts b/packages/client/ui-workspace/src/client/preset-tree.ts
+new file mode 100644
+index 0000000000..6e2716b373
+--- /dev/null
++++ b/packages/client/ui-workspace/src/client/preset-tree.ts
+@@ -0,0 +1,52 @@
++/** Preset membership and ordering for the official Workspace Session tree. */
++// @meta-intent:begin dsh-preset-manager workspace.presetAccounts
++import type { SessionListState } from '@deepseek-ai/dsh-api-session-controller/client'
++import type { SessionId } from '@deepseek-ai/dsh-session/types'
++import type { PresetGroupView } from './contract/slots.ts'
++import { orderByRecency, pinCurrentBlank, reconcileManualOrder, visibleSessionIds } from './tree.ts'
++import type { SessionOrderBy } from './stores.ts'
++
++/** One browser-local preset account; the fallback has no preset identity. */
++export interface PresetAccount {
++  key: string
++  preset: PresetGroupView | undefined
++  sessionIds: readonly SessionId[]
++}
++
++/**
++ * Resolve visible Session membership from the official list projection.
++ * @param list - current Session summaries and main-view retention.
++ * @param groups - complete contributed roster in display order.
++ * @param archived - official archive set.
++ * @param orderBy - official viewing preference.
++ * @param saved - browser-local manual positions.
++ * @returns preset accounts and a trailing fallback for unresolved identities.
++ */
++export function presetAccounts(
++  list: SessionListState,
++  groups: readonly PresetGroupView[],
++  archived: readonly SessionId[],
++  orderBy: SessionOrderBy,
++  saved: Readonly<Record<string, readonly string[]>>,
++): PresetAccount[] {
++  const accounts: PresetAccount[] = groups.map(preset => ({ key: `preset:${preset.id}`, preset, sessionIds: [] }))
++  accounts.push({ key: 'preset:', preset: undefined, sessionIds: [] })
++  const byId = new Map(groups.map(group => [group.id, `preset:${group.id}`]))
++  const members = new Map(accounts.map(account => [account.key, [] as SessionId[]]))
++  for (const id of visibleSessionIds(list, archived)) {
++    const preset = list.byId[id]?.projectionValues?.agentPreset
++    members.get(typeof preset === 'string' ? byId.get(preset) ?? 'preset:' : 'preset:')?.push(id)
++  }
++  const currentBlank = Object.values(list.byId).find(session => session.blank && (session.retainedBy.mainView ?? 0) > 0)?.id
++  return accounts.map((account) => {
++    const ids = members.get(account.key) ?? []
++    const ordered = orderBy === 'updated'
++      ? orderByRecency(ids, list.byId)
++      : reconcileManualOrder(ids, saved[account.key], list.byId)
++    return {
++      ...account,
++      sessionIds: pinCurrentBlank(ordered, currentBlank !== undefined && ids.includes(currentBlank) ? currentBlank : undefined),
++    }
++  }).filter(account => account.preset !== undefined || account.sessionIds.length > 0)
++}
++// @meta-intent:end dsh-preset-manager workspace.presetAccounts
 diff --git a/packages/client/ui-workspace/src/client/rows/Rows.module.css b/packages/client/ui-workspace/src/client/rows/Rows.module.css
-index dd41b87b37..d4265d074d 100644
+index a222d05da9..d9067d34be 100644
 --- a/packages/client/ui-workspace/src/client/rows/Rows.module.css
 +++ b/packages/client/ui-workspace/src/client/rows/Rows.module.css
-@@ -17,0 +18,5 @@
-+/* @meta-intent:begin dsh-preset-manager workspace.rows.alternateMetadata */
-+.projectRow.muted {
-+  opacity: 0.55;
-+}
-+
-@@ -195,0 +201,2 @@
-+  flex: 1;
-+  min-width: 0;
-@@ -203,0 +211,10 @@
+@@ -226,0 +227,18 @@
++/* @meta-intent:begin dsh-preset-manager workspace.rowMetadata */
 +.metadata {
 +  display: flex;
-+  flex: none;
 +  align-items: center;
-+  gap: 6px;
++  gap: 8px;
 +  min-width: 0;
-+  max-width: 50%;
++  max-width: 45%;
 +}
-+/* @meta-intent:end dsh-preset-manager workspace.rows.alternateMetadata */
 +
-@@ -247,2 +264,2 @@
--.sessionRow:hover .time,
--.sessionRow.menuOpen .time {
-+.sessionRow:hover .metadata,
-+.sessionRow.menuOpen .metadata {
++.metadata .meta {
++  min-width: 0;
++}
++
++.muted .title {
++  color: var(--dsw-alias-label-tertiary);
++}
++/* @meta-intent:end dsh-preset-manager workspace.rowMetadata */
++
 diff --git a/packages/client/ui-workspace/src/client/rows/Rows.tsx b/packages/client/ui-workspace/src/client/rows/Rows.tsx
-index 0f917100ff..6accea89c9 100644
+index 3d015f3c57..f32991fa95 100644
 --- a/packages/client/ui-workspace/src/client/rows/Rows.tsx
 +++ b/packages/client/ui-workspace/src/client/rows/Rows.tsx
-@@ -8 +8 @@
--import { useState } from 'react'
-+import { useState, type ReactNode } from 'react'
-@@ -112 +112,4 @@ function rowHalf(e: { clientY: number; currentTarget: HTMLElement }): 'before' |
--export function ProjectRowItem({ group, onToggle, onCreate, actions, drag, home, t }: {
-+// @meta-intent:begin dsh-preset-manager workspace.rows.projectExtension
+@@ -9 +9 @@
+-import { useEffect, useRef, useState } from 'react'
++import { type ReactNode, useEffect, useRef, useState } from 'react'
+@@ -134,0 +135,3 @@ function rowHalf(e: { clientY: number; currentTarget: HTMLElement }): 'before' |
++ * @param props.labelOverride - optional preset display name.
++ * @param props.muted - whether a hidden preset uses subdued styling.
++ * @param props.extraActions - same-package rendering of the preset action child slot.
+@@ -138 +141,3 @@ function rowHalf(e: { clientY: number; currentTarget: HTMLElement }): 'before' |
+-export function ProjectRowItem({ group, containsCurrentDescendant = false, onToggle, onCreate, actions, drag, home, t }: {
 +export function ProjectRowItem({
-+  group, onToggle, onCreate, actions, drag, home, t, label: labelOverride, muted = false, meta, rowActions,
++  group, containsCurrentDescendant = false, onToggle, onCreate, actions, drag, home, labelOverride, muted, extraActions, t,
 +}: {
-@@ -115 +118 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, drag, home,
--  onCreate: () => void
-+  onCreate?: (() => void) | undefined
-@@ -121,0 +125,8 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, drag, home,
-+  /** Alternate group label; ordinary Workspace rows derive their own label. */
-+  label?: string | undefined
-+  /** De-emphasize an alternate group without changing its behavior. */
+@@ -145 +150 @@ export function ProjectRowItem({ group, containsCurrentDescendant = false, onTog
+-  /** Present only for real Workspace rows in the grouped view. */
++  /** Present for reorderable Workspace or contributed preset rows. */
+@@ -148,0 +154,8 @@ export function ProjectRowItem({ group, containsCurrentDescendant = false, onTog
++  // @meta-intent:begin dsh-preset-manager workspace.rowMetadata
++  /** Preset display label; absent keeps the Workspace label policy. */
++  labelOverride?: string | undefined
++  /** Hidden preset groups remain discoverable with subdued labels. */
 +  muted?: boolean | undefined
-+  /** Alternate group metadata placed after the label. */
-+  meta?: ReactNode
-+  /** Alternate group actions placed in the official trailing cell. */
-+  rowActions?: ReactNode
-@@ -126 +137 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, drag, home,
++  /** Same-package slot output for contributed group actions. */
++  extraActions?: ReactNode
++  // @meta-intent:end dsh-preset-manager workspace.rowMetadata
+@@ -153 +166 @@ export function ProjectRowItem({ group, containsCurrentDescendant = false, onTog
 -  const label = row.workspaceId === undefined ? t('group.ungrouped') : row.label
 +  const label = labelOverride ?? (row.workspaceId === undefined ? t('group.ungrouped') : row.label)
-@@ -135 +146 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, drag, home,
+@@ -162 +175 @@ export function ProjectRowItem({ group, containsCurrentDescendant = false, onTog
 -      className={clsx(css.projectRow, menuOpen && css.menuOpen)}
 +      className={clsx(css.projectRow, menuOpen && css.menuOpen, muted && css.muted)}
-@@ -158,18 +169,33 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, drag, home,
--      <span className={css.rowActions}>
--        {actions !== undefined && (
--          <Menu
--            open={menuOpen}
--            onClose={() => { setMenuOpen(false) }}
--            items={workspaceMenuItems}
--            onSelect={(id) => {
--              setMenuOpen(false)
--              // Unknown ids leave before the dispatch: a future menu row must
--              // not inherit the destructive branch as an else fallback.
--              /* v8 ignore next -- Menu can emit only the rename and delete rows supplied above. */
--              if (id !== 'rename' && id !== 'delete') return
--              if (id === 'rename') actions.rename()
--              else actions.delete()
--            }}
--            portal
--            closeOnPointerLeave
--            anchor={(
-+      {meta !== undefined && <span className={css.meta}>{meta}</span>}
-+      {(rowActions !== undefined || actions !== undefined || onCreate !== undefined) && (
-+        <span className={css.rowActions}>
-+          {rowActions ?? <>
-+            {actions !== undefined && (
-+              <Menu
-+                open={menuOpen}
-+                onClose={() => { setMenuOpen(false) }}
-+                items={workspaceMenuItems}
-+                onSelect={(id) => {
-+                  setMenuOpen(false)
-+                  // Unknown ids leave before the dispatch: a future menu row must
-+                  // not inherit the destructive branch as an else fallback.
-+                  /* v8 ignore next -- Menu can emit only the rename and delete rows supplied above. */
-+                  if (id !== 'rename' && id !== 'delete') return
-+                  if (id === 'rename') actions.rename()
-+                  else actions.delete()
-+                }}
-+                portal
-+                closeOnPointerLeave
-+                anchor={(
-+                  <button
-+                    type="button"
-+                    className={css.iconButton}
-+                    aria-label={t('actions.workspace.aria', { name: label })}
-+                    onClick={(e) => { e.stopPropagation(); setMenuOpen(v => !v) }}
-+                  >
-+                    <IconEllipsisOutline16 />
-+                  </button>
-+                )}
-+              />
-+            )}
-+            {onCreate !== undefined && (
-@@ -179,2 +205,2 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, drag, home,
--                aria-label={t('actions.workspace.aria', { name: label })}
--                onClick={(e) => { e.stopPropagation(); setMenuOpen(v => !v) }}
-+                aria-label={t('actions.newSession.aria', { name: label })}
-+                onClick={(e) => { e.stopPropagation(); onCreate() }}
-@@ -182 +208 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, drag, home,
--                <IconEllipsisOutline16 />
-+                <IconPlusOutline16 />
-@@ -185,11 +211,3 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, drag, home,
--          />
--        )}
+@@ -185,0 +199 @@ export function ProjectRowItem({ group, containsCurrentDescendant = false, onTog
++        {extraActions}
+@@ -214 +228 @@ export function ProjectRowItem({ group, containsCurrentDescendant = false, onTog
 -        <button
--          type="button"
--          className={css.iconButton}
--          aria-label={t('actions.newSession.aria', { name: label })}
--          onClick={(e) => { e.stopPropagation(); onCreate() }}
--        >
--          <IconPlusOutline16 />
++        {extraActions === undefined && <button
+@@ -221 +235 @@ export function ProjectRowItem({ group, containsCurrentDescendant = false, onTog
 -        </button>
--      </span>
-+          </>}
-+        </span>
-+      )}
-@@ -215,0 +234 @@ export function ProjectRowItem({ group, onToggle, onCreate, actions, drag, home,
-+// @meta-intent:end dsh-preset-manager workspace.rows.projectExtension
-@@ -378 +397,4 @@ export function SearchResultItem({ result, currentId, onOpen, t }: {
--export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork, onArchive, drag, flat = false, t }: {
-+// @meta-intent:begin dsh-preset-manager workspace.rows.sessionMetadata
-+export function SessionNodeItem({
-+  node, currentId, now, onOpen, onRename, onFork, onArchive, drag, flat = false, meta, t,
-+}: {
-@@ -392,0 +415,2 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
-+  /** Group-specific metadata placed before the official relative time. */
-+  meta?: ReactNode
-@@ -457,5 +481,8 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
--      {/* A blank New Session row is a provisional placeholder: nothing has
--          happened in it yet, so a "now" timestamp and the row verbs
--          (rename/fork/archive) would all act on content that does not
--          exist — both trailing cells stay off until the first prompt. */}
++        </button>}
+@@ -402,0 +417 @@ export function SearchResultItem({ result, currentId, onOpen, t }: {
++ * @param props.workspaceLabel - optional compact metadata before relative time.
+@@ -407 +422 @@ export function SessionNodeItem({
+-  node, currentId, now, onOpen, onRename, onFork, onArchive, onReveal, drag, flat = false, t,
++  node, currentId, now, onOpen, onRename, onFork, onArchive, onReveal, drag, flat = false, workspaceLabel, t,
+@@ -424,0 +440,2 @@ export function SessionNodeItem({
++  /** Compact Workspace context for cross-Workspace grouping. */
++  workspaceLabel?: string | undefined
+@@ -504 +521,6 @@ export function SessionNodeItem({
 -      {!row.blank && <span className={css.time}>{timeLabel(row.updatedAt, now, t)}</span>}
-+      {/* A blank New Session row has no relative time or row verbs until its
-+          first prompt; grouping metadata may still identify its Workspace. */}
-+      {(meta !== undefined || !row.blank) && (
-+        <span className={css.metadata}>
-+          {meta !== undefined && <span className={css.meta}>{meta}</span>}
-+          {!row.blank && <span className={css.time}>{timeLabel(row.updatedAt, now, t)}</span>}
-+        </span>
-+      )}
-@@ -501,0 +529 @@ export function SessionNodeItem({ node, currentId, now, onOpen, onRename, onFork
-+// @meta-intent:end dsh-preset-manager workspace.rows.sessionMetadata
++      {!row.blank && (workspaceLabel === undefined
++        ? <span className={css.time}>{timeLabel(row.updatedAt, now, t)}</span>
++        : <span className={css.metadata}>
++          <span className={css.meta} title={workspaceLabel}>{workspaceLabel}</span>
++          <span className={css.time}>{timeLabel(row.updatedAt, now, t)}</span>
++        </span>)}
 diff --git a/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx b/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx
-index 9d9dd37..d1227ef 100644
+index e41a695b0d..03df2b7769 100644
 --- a/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx
 +++ b/packages/client/ui-workspace/src/client/rows/WorkspaceBrowser.tsx
-@@ -23 +23 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
--import type { WorkspaceBrowserProps } from '../contract/slots.ts'
-+import type { PresetRowsOwner, WorkspaceBrowserProps } from '../contract/slots.ts'
-@@ -25 +25 @@ import type { SessionNode, SessionOrderBy } from '../tree.ts'
--import { deriveFlat, deriveGroups, deriveSearchResults, UNGROUPED_KEY } from '../tree.ts'
-+import { deriveFlat, deriveGroups, deriveSearchResults, UNGROUPED_KEY, workspaceLabel } from '../tree.ts'
-@@ -165 +165 @@ function ViewOptionsMenu({ groupBy, orderBy, onGroupPick, onOrderPick, t }: {
--  groupBy: 'workspace' | 'flat'
-+  groupBy: 'workspace' | 'flat' | 'preset'
-@@ -167 +167 @@ function ViewOptionsMenu({ groupBy, orderBy, onGroupPick, onOrderPick, t }: {
--  onGroupPick: (mode: 'workspace' | 'flat') => void
-+  onGroupPick: (mode: 'workspace' | 'flat' | 'preset') => void
-@@ -179,0 +180 @@ function ViewOptionsMenu({ groupBy, orderBy, onGroupPick, onOrderPick, t }: {
-+        { id: 'preset', label: t('groupBy.preset') },
-@@ -187 +188 @@ function ViewOptionsMenu({ groupBy, orderBy, onGroupPick, onOrderPick, t }: {
--        if (id === 'workspace' || id === 'flat') onGroupPick(id)
-+        if (id === 'workspace' || id === 'flat' || id === 'preset') onGroupPick(id)
-@@ -592,0 +594 @@ function SessionTree({
-+// @meta-intent:begin dsh-preset-manager workspace.rows.orderedSessions
-@@ -619,0 +622,37 @@ function FlatList({
-+  return (
-+    <div className={clsx(css.treeBody, css.wide)}>
-+      <div className={clsx(css.list, css.flatList)} role="tree" aria-label={t('section.sessions')}>
-+        {baseRows.length === 0 && <div className={css.empty}>{t('empty.none')}</div>}
-+        <OrderedSessionRows
-+          list={list} baseRows={baseRows} accountKey={FLAT_SESSION_ORDER_KEY}
-+          open={open} forkSession={forkSession} onSessionRename={onSessionRename} onSessionArchive={onSessionArchive}
-+          orderBy={orderBy} sessionOrderByAccount={sessionOrderByAccount}
-+          sessionUpdatedAtByAccount={sessionUpdatedAtByAccount}
-+          syncSessionOrderAccount={syncSessionOrderAccount} setSessionOrder={setSessionOrder}
-+          flat t={t}
-+        />
-+      </div>
-+      <span className={css.fade} />
-+    </div>
-+  )
-+}
-+
-+/** Official editable Session rows; filtering and collapse never truncate the persisted account. */
-+function OrderedSessionRows({
-+  list, baseRows, accountKey, open, forkSession, onSessionRename, onSessionArchive,
-+  orderBy, sessionOrderByAccount, sessionUpdatedAtByAccount, syncSessionOrderAccount, setSessionOrder,
-+  flat = false, expanded = true, visibleIds, meta, t,
-+}: Pick<SessionTreeProps,
-+  'open' | 'forkSession' | 'onSessionRename' | 'onSessionArchive' | 'orderBy'
-+  | 'sessionOrderByAccount' | 'sessionUpdatedAtByAccount' | 'syncSessionOrderAccount' | 'setSessionOrder' | 't'
-+> & {
-+  list: SessionListState
-+  baseRows: readonly SessionNode[]
-+  accountKey: string
-+  flat?: boolean
-+  expanded?: boolean
-+  visibleIds?: readonly SessionId[]
-+  meta?: (id: SessionId) => string | undefined
-+}) {
-+  const [overflowExpanded, setOverflowExpanded] = useState(false)
-+  useEffect(() => { if (!expanded) setOverflowExpanded(false) }, [expanded])
-@@ -624,2 +663,2 @@ function FlatList({
--    const previousOrder = sessionOrderByAccount[FLAT_SESSION_ORDER_KEY]
--    const previousUpdatedAt = sessionUpdatedAtByAccount[FLAT_SESSION_ORDER_KEY] ?? {}
-+    const previousOrder = sessionOrderByAccount[accountKey]
-+    const previousUpdatedAt = sessionUpdatedAtByAccount[accountKey] ?? {}
-@@ -637 +676 @@ function FlatList({
--      syncSessionOrderAccount(FLAT_SESSION_ORDER_KEY, next.order.map(id => id as string), next.updatedAt)
-+      syncSessionOrderAccount(accountKey, next.order.map(id => id as string), next.updatedAt)
-@@ -639 +678 @@ function FlatList({
--  }, [list, orderBy, sessionOrderByAccount, sessionUpdatedAtByAccount, sessionIds, syncSessionOrderAccount])
-+  }, [accountKey, list, orderBy, sessionOrderByAccount, sessionUpdatedAtByAccount, sessionIds, syncSessionOrderAccount])
-@@ -642 +681 @@ function FlatList({
--    return reconciledSessionOrder(sessionIds, sessionOrderByAccount[FLAT_SESSION_ORDER_KEY])
-+    return reconciledSessionOrder(sessionIds, sessionOrderByAccount[accountKey])
-@@ -647 +686 @@ function FlatList({
--  }, [baseRows, sessionOrderByAccount, sessionIds])
-+  }, [accountKey, baseRows, sessionOrderByAccount, sessionIds])
-@@ -665 +704 @@ function FlatList({
--    setSessionOrder(FLAT_SESSION_ORDER_KEY, nextOrder.map(id => id as string))
-+    setSessionOrder(accountKey, nextOrder.map(id => id as string))
-@@ -666,0 +706,3 @@ function FlatList({
-+  const visible = visibleIds === undefined ? rows : rows.filter(node => visibleIds.includes(node.id))
-+  const collapsed = collapsedSessionRows(visible)
-+  const shown = !expanded ? [] : flat || overflowExpanded ? visible : collapsed.rows
-@@ -669,44 +711,45 @@ function FlatList({
--    <div className={clsx(css.treeBody, css.wide)}>
--      <div className={clsx(css.list, css.flatList)} role="tree" aria-label={t('section.sessions')}>
--        {rows.length === 0 && (
--          <div className={css.empty}>{t('empty.none')}</div>
--        )}
--        {rows.map((node) => {
--          const active = drag !== null
--          return (
--            <SessionNodeItem
--              key={node.id}
--              node={node}
--              currentId={list.current}
--              now={now}
--              onOpen={open}
--              onRename={onSessionRename}
--              onFork={forkSession}
--              onArchive={onSessionArchive}
--              flat
--              drag={{
--                start: () => {
--                  dropCommitted.current = false
--                  setDrag({ accountKey: FLAT_SESSION_ORDER_KEY, sessionId: node.id, over: null })
--                },
--                active,
--                marker: active && drag.over?.id === node.id ? drag.over.half : null,
--                hover: (half) => {
--                  setDrag(current => current === null ? current : { ...current, over: { id: node.id, half } })
--                },
--                drop: (half) => {
--                  if (drag !== null) commitDrag(drag, { id: node.id, half })
--                },
--                end: () => {
--                  if (drag?.over !== null && drag?.over !== undefined) commitDrag(drag, drag.over)
--                  else setDrag(null)
--                  dropCommitted.current = false
--                },
--              }}
--              t={t}
--            />
--          )
--        })}
--      </div>
--      <span className={css.fade} />
--    </div>
-+    <>
-+      {shown.map((node) => {
-+        const active = drag !== null
-+        return (
-+          <SessionNodeItem
-+            key={node.id}
-+            node={node}
-+            currentId={list.current}
-+            now={now}
-+            onOpen={open}
-+            onRename={onSessionRename}
-+            onFork={forkSession}
-+            onArchive={onSessionArchive}
-+            flat={flat}
-+            meta={meta?.(node.id)}
-+            drag={{
-+              start: () => {
-+                dropCommitted.current = false
-+                setDrag({ accountKey, sessionId: node.id, over: null })
-+              },
-+              active,
-+              marker: active && drag.over?.id === node.id ? drag.over.half : null,
-+              hover: (half) => {
-+                setDrag(current => current === null ? current : { ...current, over: { id: node.id, half } })
-+              },
-+              drop: (half) => {
-+                if (drag !== null) commitDrag(drag, { id: node.id, half })
-+              },
-+              end: () => {
-+                if (drag?.over !== null && drag?.over !== undefined) commitDrag(drag, drag.over)
-+                else setDrag(null)
-+                dropCommitted.current = false
-+              },
+@@ -22,0 +23,3 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
++import type { PropsRuntime, PropsRenderSlots, PropsStore } from '@deepseek-ai/dsh-client-ui-slots'
++import type { createWorkspaceViewStore } from '../stores.ts'
++import { presetAccounts, type PresetAccount } from '../preset-tree.ts'
+@@ -27 +30 @@ import {
+-  pinCurrentBlank, reconcileManualOrder, UNGROUPED_KEY, visibleSessionIds,
++  pinCurrentBlank, reconcileManualOrder, UNGROUPED_KEY, visibleSessionIds, workspaceLabel,
+@@ -100 +103 @@ function useNativeDragAcceptance(active: boolean): void {
+-function ViewOptionsMenu({ groupBy, orderBy, onGroupPick, onOrderPick, t }: {
++function ViewOptionsMenu({ groupBy, orderBy, onGroupPick, onOrderPick, presetAvailable, t }: {
+@@ -104,0 +108 @@ function ViewOptionsMenu({ groupBy, orderBy, onGroupPick, onOrderPick, t }: {
++  presetAvailable: boolean
+@@ -116,0 +121 @@ function ViewOptionsMenu({ groupBy, orderBy, onGroupPick, onOrderPick, t }: {
++        ...(presetAvailable ? [{ id: 'preset', label: t('groupBy.preset') }] : []),
+@@ -124 +129 @@ function ViewOptionsMenu({ groupBy, orderBy, onGroupPick, onOrderPick, t }: {
+-        if (id === 'workspace' || id === 'workspace-tree' || id === 'flat') onGroupPick(id)
++        if (id === 'workspace' || id === 'workspace-tree' || id === 'flat' || id === 'preset') onGroupPick(id)
+@@ -174,0 +180,6 @@ type SessionTreeProps = Pick<
++  /** Officially projected preset accounts; absent selects Workspace membership. */
++  presetAccounts?: readonly PresetAccount[] | undefined
++  /** Preset group ordering commits to the contributor's display store. */
++  movePresetGroup?: ((id: string, beforeId: string | undefined) => void) | undefined
++  /** Same-package renderer for the declared preset action slot. */
++  renderPresetActions?: ((presetId: string) => ReactNode) | undefined
+@@ -218 +229 @@ function SessionTree({
+-  revealSessionId, onSessionRevealed,
++  revealSessionId, onSessionRevealed, presetAccounts: accounts, movePresetGroup, renderPresetActions,
+@@ -224,0 +236,3 @@ function SessionTree({
++  const groupOf = (id: SessionId): string => accounts === undefined
++    ? owningGroupKey(workspaces, id)
++    : accounts.find(account => account.sessionIds.includes(id))?.key ?? 'preset:'
+@@ -227 +241 @@ function SessionTree({
+-    : owningGroupKey(workspaces, revealSessionId)
++    : groupOf(revealSessionId)
+@@ -232,0 +247 @@ function SessionTree({
++  const [presetDrag, setPresetDrag] = useState<{ id: string; over: { id: string; half: 'before' | 'after' } | null } | null>(null)
+@@ -234 +249 @@ function SessionTree({
+-  const nativeDragActive = drag !== null || workspaceDrag !== null
++  const nativeDragActive = drag !== null || workspaceDrag !== null || presetDrag !== null
+@@ -238 +253 @@ function SessionTree({
+-    : owningGroupKey(workspaces, current)
++    : groupOf(current)
+@@ -261 +276 @@ function SessionTree({
+-    return [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY]
++    return (accounts?.map(account => account.key) ?? [...workspaces.map(workspace => workspace.workspaceId), UNGROUPED_KEY])
+@@ -263 +278 @@ function SessionTree({
+-  }, [groupExpansion, parents, workspaces])
++  }, [accounts, groupExpansion, parents, workspaces])
+@@ -265 +280 @@ function SessionTree({
+-    () => deriveGroups(list, workspaces, archivedSessionIds, statuses, {
++    () => accounts === undefined ? deriveGroups(list, workspaces, archivedSessionIds, statuses, {
+@@ -268,2 +283,8 @@ function SessionTree({
+-    }),
+-    [list, workspaces, archivedSessionIds, statuses, expandedGroups, ungroupedSessionIds],
++    }) : accounts.map((account): GroupNode => ({
++      key: account.key, workspaceId: undefined, cwd: undefined, createdAt: undefined,
++      label: account.preset?.label ?? '', sessionCount: account.sessionIds.length,
++      expanded: expandedGroups.includes(account.key),
++      containsCurrent: current !== undefined && account.sessionIds.includes(current),
++      sessions: expandedGroups.includes(account.key) ? deriveFlat(list, account.sessionIds, statuses) : [],
++    })),
++    [accounts, current, list, workspaces, archivedSessionIds, statuses, expandedGroups, ungroupedSessionIds],
+@@ -303,3 +324,5 @@ function SessionTree({
+-    const accountSessionIds = activeDrag.accountKey === UNGROUPED_KEY
+-      ? ungroupedSessionIds
+-      : workspaces.find(workspace => workspace.workspaceId === activeDrag.accountKey)?.sessionIds
++    const accountSessionIds = accounts !== undefined
++      ? accounts.find(account => account.key === activeDrag.accountKey)?.sessionIds
++      : activeDrag.accountKey === UNGROUPED_KEY
++        ? ungroupedSessionIds
++        : workspaces.find(workspace => workspace.workspaceId === activeDrag.accountKey)?.sessionIds
+@@ -372,0 +396,13 @@ function SessionTree({
++    const preset = accounts?.find(account => account.key === group.key)?.preset
++    const commitPresetDrag = (id: string, half: 'before' | 'after'): void => {
++      if (presetDrag === null || accounts === undefined || workspaceDropCommitted.current) return
++      workspaceDropCommitted.current = true
++      const visible = accounts.flatMap(account => account.preset === undefined || account.preset.hidden ? [] : [account.preset.id])
++      const index = visible.indexOf(id)
++      const anchorIndex = half === 'before' ? index : index + 1
++      const sourceIndex = visible.indexOf(presetDrag.id)
++      if (anchorIndex !== sourceIndex && anchorIndex !== sourceIndex + 1) {
++        movePresetGroup?.(presetDrag.id, visible[anchorIndex])
++      }
++      setPresetDrag(null)
++    }
+@@ -417,0 +454,2 @@ function SessionTree({
++          presetDrag?.over?.id === preset?.id && presetDrag?.over?.half === 'before' && css.workspaceDropBefore,
++          presetDrag?.over?.id === preset?.id && presetDrag?.over?.half === 'after' && css.workspaceDropAfter,
+@@ -419,3 +457,2 @@ function SessionTree({
+-        onDragOver={workspaceDrag === null
+-          ? undefined
+-          : (e) => {
++        onDragOver={presetDrag !== null && preset !== undefined && !preset.hidden
++          ? (e) => {
+@@ -423 +459,0 @@ function SessionTree({
+-            if (hoverWorkspace === undefined && parents.get(group.key) !== undefined) return
+@@ -425,11 +461,18 @@ function SessionTree({
+-            if (hoverWorkspace === undefined) {
+-              e.dataTransfer.dropEffect = 'none'
+-              if (workspaceDrag.over !== null) setWorkspaceDrag({ ...workspaceDrag, over: null })
+-            } else {
+-              e.dataTransfer.dropEffect = 'move'
+-              hoverWorkspace(workspaceGroupHalf(e))
+-            }
+-          }}
+-        onDrop={workspaceDrag === null
+-          ? undefined
+-          : (e) => {
++            setPresetDrag({ ...presetDrag, over: { id: preset.id, half: workspaceGroupHalf(e) } })
++          }
++          : workspaceDrag === null
++            ? undefined
++            : (e) => {
++              e.preventDefault()
++              if (hoverWorkspace === undefined && parents.get(group.key) !== undefined) return
++              e.stopPropagation()
++              if (hoverWorkspace === undefined) {
++                e.dataTransfer.dropEffect = 'none'
++                if (workspaceDrag.over !== null) setWorkspaceDrag({ ...workspaceDrag, over: null })
++              } else {
++                e.dataTransfer.dropEffect = 'move'
++                hoverWorkspace(workspaceGroupHalf(e))
++              }
 +            }}
-+            t={t}
-+          />
-+        )
-+      })}
-+      {expanded && !flat && collapsed.hiddenCount > 0 && (
-+        <button type="button" className={css.sessionOverflowButton} aria-expanded={overflowExpanded}
-+          onClick={() => { setOverflowExpanded(value => !value) }}>
-+          {overflowExpanded ? t('sessions.collapse') : t('sessions.expand', { n: collapsed.hiddenCount })}
-+        </button>
-+      )}
-+    </>
-@@ -714,0 +758 @@ function FlatList({
-+// @meta-intent:end dsh-preset-manager workspace.rows.orderedSessions
-@@ -877,0 +922 @@ export function WorkspaceBrowser({
-+  const contentSearchQuery = groupBy === 'preset' ? '' : normalizedQuery
-@@ -928 +973 @@ export function WorkspaceBrowser({
--    if (normalizedQuery === '') {
-+    if (contentSearchQuery === '') {
-@@ -934 +979 @@ export function WorkspaceBrowser({
--      query: normalizedQuery,
-+      query: contentSearchQuery,
-@@ -940 +985 @@ export function WorkspaceBrowser({
--      searchSessions(normalizedQuery, controller.signal).then((result) => {
-+      searchSessions(contentSearchQuery, controller.signal).then((result) => {
-@@ -943 +988 @@ export function WorkspaceBrowser({
--          query: normalizedQuery,
-+          query: contentSearchQuery,
-@@ -951 +996 @@ export function WorkspaceBrowser({
--          query: normalizedQuery,
-+          query: contentSearchQuery,
-@@ -962 +1007 @@ export function WorkspaceBrowser({
--  }, [normalizedQuery, searchSessions])
-+  }, [contentSearchQuery, searchSessions])
-@@ -1034,0 +1080,42 @@ export function WorkspaceBrowser({
-+  // @meta-intent:begin dsh-preset-manager workspace.rows.presetOwner
-+  const presetRows = useMemo<PresetRowsOwner>(() => ({
-+    deriveSessions: deriveFlat,
-+    workspaceLabel,
-+    renderProjectGroup: ({ children, drag }) => (
-+      <div
-+        className={clsx(
-+          css.groupSection,
-+          drag?.marker === 'before' && css.workspaceDropBefore,
-+          drag?.marker === 'after' && css.workspaceDropAfter,
-+        )}
-+        onDragOver={drag?.active !== true
-+          ? undefined
-+          : (event) => {
-+            event.preventDefault()
-+            event.dataTransfer.dropEffect = 'move'
-+            drag.hover(workspaceGroupHalf(event))
-+          }}
-+        onDrop={drag?.active !== true
-+          ? undefined
-+          : (event) => {
-+            event.preventDefault()
-+            drag.drop(workspaceGroupHalf(event))
-+          }}
-+      >
-+        {children}
-+      </div>
-+    ),
-+    renderProjectRow: props => <ProjectRowItem {...props} t={t} />,
-+    renderSessions: ({ groupKey, list, sessions, visibleIds, expanded, meta, onOpen, onRename, onFork, onArchive }) => (
-+      <OrderedSessionRows
-+        key={groupKey} accountKey={`__preset_session_order__:${groupKey}`}
-+        list={list} baseRows={sessions} visibleIds={visibleIds} expanded={expanded} meta={meta}
-+        open={onOpen} onSessionRename={onRename} forkSession={onFork} onSessionArchive={onArchive}
-+        orderBy={orderBy} sessionOrderByAccount={sessionOrderByAccount}
-+        sessionUpdatedAtByAccount={sessionUpdatedAtByAccount}
-+        syncSessionOrderAccount={actions.syncSessionOrderAccount} setSessionOrder={actions.setSessionOrder} t={t}
-+      />
-+    ),
-+  }), [t, orderBy, sessionOrderByAccount, sessionUpdatedAtByAccount, actions.syncSessionOrderAccount, actions.setSessionOrder])
-+  // @meta-intent:end dsh-preset-manager workspace.rows.presetOwner
-+
-@@ -1075 +1162,5 @@ export function WorkspaceBrowser({
--            {groupBy === 'flat' ? t('section.sessions') : t('section.workspaces')}
-+            {groupBy === 'flat'
-+              ? t('section.sessions')
-+              : groupBy === 'preset'
-+                ? t('section.presets')
-+                : t('section.workspaces')}
-@@ -1204 +1295,11 @@ export function WorkspaceBrowser({
--        {wide && (normalizedQuery !== ''
-+        {wide && (groupBy === 'preset'
-+          ? renderSlot('sidebar.workspaces.presetGroups', {
-+            query: normalizedQuery,
-+            rows: presetRows,
-+            sessionActions: {
-+              onRename: onSessionRename,
-+              onFork: forkSession,
-+              onArchive: onSessionArchive,
++        onDrop={presetDrag !== null && preset !== undefined && !preset.hidden
++          ? (e) => {
+@@ -437 +479,0 @@ function SessionTree({
+-            if (dropWorkspace === undefined && parents.get(group.key) !== undefined) return
+@@ -439,7 +481,15 @@ function SessionTree({
+-            if (dropWorkspace === undefined) {
+-              workspaceDropCommitted.current = true
+-              setWorkspaceDrag(null)
+-            } else {
+-              dropWorkspace(workspaceGroupHalf(e))
+-            }
+-          }}
++            commitPresetDrag(preset.id, workspaceGroupHalf(e))
++          }
++          : workspaceDrag === null
++            ? undefined
++            : (e) => {
++              e.preventDefault()
++              if (dropWorkspace === undefined && parents.get(group.key) !== undefined) return
++              e.stopPropagation()
++              if (dropWorkspace === undefined) {
++                workspaceDropCommitted.current = true
++                setWorkspaceDrag(null)
++              } else {
++                dropWorkspace(workspaceGroupHalf(e))
++              }
++            }}
+@@ -448,0 +499,3 @@ function SessionTree({
++          labelOverride={preset?.label}
++          muted={preset?.hidden}
++          extraActions={accounts === undefined ? undefined : preset === undefined ? null : renderPresetActions?.(preset.id)}
+@@ -464 +517,10 @@ function SessionTree({
+-          drag={workspaceDragProps}
++          drag={preset !== undefined && !preset.hidden ? {
++            start: () => {
++              workspaceDropCommitted.current = false
++              setPresetDrag({ id: preset.id, over: null })
 +            },
-+          })
-+          : normalizedQuery !== ''
++            end: () => {
++              if (presetDrag?.over !== null && presetDrag?.over !== undefined) commitPresetDrag(presetDrag.over.id, presetDrag.over.half)
++              else setPresetDrag(null)
++            },
++          } : workspaceDragProps}
+@@ -520,0 +583,3 @@ function SessionTree({
++              workspaceLabel={accounts === undefined
++                ? undefined
++                : workspaces.find(workspace => workspace.sessionIds.includes(node.id))?.title ?? workspaceLabel(list.byId[node.id]?.cwd)}
+@@ -679,0 +745,50 @@ interface RemoteSearchState {
++// @meta-intent:begin dsh-preset-manager workspace.presetTree
++/** Official tree props for a preset adapter's data-only child slot. */
++export type PresetSessionTreeProps = PropsRuntime<'sidebar.workspaces.presetGroups.tree'>
++  & PropsRenderSlots<'sidebar.workspaces.presetGroups.tree.actions'>
++  & PropsStore<ReturnType<typeof createWorkspaceViewStore>>
++  & Pick<WorkspaceBrowserProps, 'open' | 'forkSession' | 'startSession' | 'insertWorkspaceBefore' | 'useHostInfo' | 't'>
++
++/**
++ * Render contributed preset groups through the official Session tree and view store.
++ * @param props - preset metadata, browser-owned actions, and framework seats.
++ * @returns official groups and Session rows.
++ */
++export function PresetSessionTree(props: PresetSessionTreeProps) {
++  const list = props.useSessions(snapshot => snapshot)
++  const workspace = props.useWorkspaces(snapshot => snapshot)
++  const state = props.useStore(snapshot => snapshot)
++  const home = props.useHostInfo(info => info.home)
++  const accounts = useMemo(() => presetAccounts(
++    list, props.groups, workspace.archivedSessionIds, state.orderBy, state.sessionOrderByAccount,
++  ), [list, props.groups, workspace.archivedSessionIds, state.orderBy, state.sessionOrderByAccount])
++  const orders = useMemo(() => Object.fromEntries(accounts.map(account => [account.key, account.sessionIds])), [accounts])
++  useEffect(() => {
++    if (list.phase !== 'ready' || state.orderBy !== 'manual') return
++    const changed = Object.fromEntries(Object.entries(orders).filter(([key, ids]) => {
++      const saved = state.sessionOrderByAccount[key]
++      return saved === undefined || saved.length !== ids.length || ids.some((id, index) => saved[index] !== id)
++    }))
++    if (Object.keys(changed).length > 0) props.actions.syncSessionOrders(changed)
++  }, [list.phase, orders, props.actions, state.orderBy, state.sessionOrderByAccount])
++  return <SessionTree
++    {...props}
++    list={list}
++    workspaces={workspace.items}
++    ungroupedSessionIds={[]}
++    archivedSessionIds={workspace.archivedSessionIds}
++    workspaceReady={list.phase === 'ready'}
++    nestWorkspaces={false}
++    groupExpansion={state.groupExpansion}
++    setGroupExpanded={props.actions.setGroupExpanded}
++    setSessionOrder={(key, order) => { props.actions.setSessionOrder(key, order, { ...state.sessionOrderByAccount, ...orders }) }}
++    onRenameRequest={() => {}}
++    onDeleteRequest={() => {}}
++    presetAccounts={accounts}
++    movePresetGroup={props.moveGroup}
++    renderPresetActions={presetId => props.renderSlot('sidebar.workspaces.presetGroups.tree.actions', { presetId })}
++    home={home}
++  />
++}
++// @meta-intent:end dsh-preset-manager workspace.presetTree
++
+@@ -785,0 +901 @@ export function WorkspaceBrowser({
++  usePresetGroups,
+@@ -799 +915,3 @@ export function WorkspaceBrowser({
+-  const groupBy = useStore(s => s.groupBy)
++  const presetAvailable = usePresetGroups(available => available)
++  const savedGroupBy = useStore(s => s.groupBy)
++  const groupBy = savedGroupBy === 'preset' && !presetAvailable ? 'workspace' : savedGroupBy
+@@ -1117 +1235 @@ export function WorkspaceBrowser({
+-            {groupBy === 'flat' ? t('section.sessions') : t('section.workspaces')}
++            {groupBy === 'flat' || groupBy === 'preset' ? t('section.sessions') : t('section.workspaces')}
+@@ -1181,0 +1300 @@ export function WorkspaceBrowser({
++              presetAvailable={presetAvailable}
+@@ -1276,34 +1395,39 @@ export function WorkspaceBrowser({
+-            : (
+-              <SessionTree
+-                usePanelInfo={usePanelInfo}
+-                list={list}
+-                useSessionStatus={useSessionStatus}
+-                onSessionRename={onSessionRename}
+-                onSessionArchive={onSessionArchive}
+-                forkSession={forkSession}
+-                workspaces={orderedWorkspaces}
+-                ungroupedSessionIds={orderedUngroupedSessionIds}
+-                workspaceReady={workspaceReady}
+-                nestWorkspaces={groupBy === 'workspace-tree'}
+-                groupExpansion={groupExpansion}
+-                setGroupExpanded={actions.setGroupExpanded}
+-                setSessionOrder={saveSessionOrder}
+-                archivedSessionIds={archivedSessionIds}
+-                startSession={startSession}
+-                open={open}
+-                insertWorkspaceBefore={insertWorkspaceBefore}
+-                revealSessionId={revealSessionId}
+-                onSessionRevealed={acknowledgeSessionReveal}
+-                home={home}
+-                t={t}
+-                onRenameRequest={(workspaceId, currentTitle) => {
+-                  setRenameTarget({ workspaceId, currentTitle })
+-                  setRenameDraft(currentTitle)
+-                  setRenameError(null)
+-                }}
+-                onDeleteRequest={(workspaceId, title) => {
+-                  setDeleteTarget({ workspaceId, title })
+-                  setDeleteError(null)
+-                }}
+-              />
+-            ))}
++            : groupBy === 'preset'
++              ? renderSlot('sidebar.workspaces.presetGroups', {
++                onSessionRename, onSessionArchive, revealSessionId,
++                onSessionRevealed: acknowledgeSessionReveal,
++              })
++              : (
++                <SessionTree
++                  usePanelInfo={usePanelInfo}
++                  list={list}
++                  useSessionStatus={useSessionStatus}
++                  onSessionRename={onSessionRename}
++                  onSessionArchive={onSessionArchive}
++                  forkSession={forkSession}
++                  workspaces={orderedWorkspaces}
++                  ungroupedSessionIds={orderedUngroupedSessionIds}
++                  workspaceReady={workspaceReady}
++                  nestWorkspaces={groupBy === 'workspace-tree'}
++                  groupExpansion={groupExpansion}
++                  setGroupExpanded={actions.setGroupExpanded}
++                  setSessionOrder={saveSessionOrder}
++                  archivedSessionIds={archivedSessionIds}
++                  startSession={startSession}
++                  open={open}
++                  insertWorkspaceBefore={insertWorkspaceBefore}
++                  revealSessionId={revealSessionId}
++                  onSessionRevealed={acknowledgeSessionReveal}
++                  home={home}
++                  t={t}
++                  onRenameRequest={(workspaceId, currentTitle) => {
++                    setRenameTarget({ workspaceId, currentTitle })
++                    setRenameDraft(currentTitle)
++                    setRenameError(null)
++                  }}
++                  onDeleteRequest={(workspaceId, title) => {
++                    setDeleteTarget({ workspaceId, title })
++                    setDeleteError(null)
++                  }}
++                />
++              ))}
 diff --git a/packages/client/ui-workspace/src/client/stores.ts b/packages/client/ui-workspace/src/client/stores.ts
-index a042f76..112d3ed 100644
+index 10fa80239f..b80cf27848 100644
 --- a/packages/client/ui-workspace/src/client/stores.ts
 +++ b/packages/client/ui-workspace/src/client/stores.ts
 @@ -13,2 +13,4 @@ export const FLAT_SESSION_ORDER_KEY = '__flat_session_order__'
--/** Session-list grouping mode: workspace sections or one flat recency list. */
--export type SessionGroupBy = 'workspace' | 'flat'
-+// @meta-intent:begin dsh-preset-manager workspace.groupBy.preset
-+/** Session-list grouping mode: workspace sections, one flat list, or the preset extension seat. */
-+export type SessionGroupBy = 'workspace' | 'flat' | 'preset'
-+// @meta-intent:end dsh-preset-manager workspace.groupBy.preset
-@@ -64 +66,6 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
--      setOrderBy: (d, mode: SessionOrderBy) => { d.orderBy = mode },
-+      // @meta-intent:begin dsh-preset-manager workspace.orderBy.refresh
-+      setOrderBy: (d, mode: SessionOrderBy) => {
-+        d.orderBy = mode
-+        if (mode === 'updated') d.sessionUpdatedAtByAccount = {}
-+      },
-+      // @meta-intent:end dsh-preset-manager workspace.orderBy.refresh
-@@ -70,0 +78 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
-+        // @meta-intent:begin dsh-preset-manager workspace.orderAccounts.preset
-@@ -72 +80 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
+-/** Session-list grouping mode: sibling Workspace sections, a Workspace tree, or one flat list. */
+-export type SessionGroupBy = 'workspace' | 'workspace-tree' | 'flat'
++// @meta-intent:begin dsh-preset-manager workspace.presetGroups
++/** Session-list grouping mode, including optional contributed preset groups. */
++export type SessionGroupBy = 'workspace' | 'workspace-tree' | 'flat' | 'preset'
++// @meta-intent:end dsh-preset-manager workspace.presetGroups
+@@ -22 +24 @@ type WorkspaceViewState = {
+-  /** Explicit group expansion keyed by Workspace identity, including descendants in tree mode. */
++  /** Explicit expansion keyed by Workspace identity or a browser-local preset account. */
+@@ -24 +26 @@ type WorkspaceViewState = {
+-  /** Saved manual order per Workspace group plus the browser-local flat-list account. */
++  /** Saved manual order per Workspace, preset, or flat-list account. */
+@@ -84 +86 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
+-          Object.entries(d.groupExpansion).filter(([key]) => retained.has(key)),
++          Object.entries(d.groupExpansion).filter(([key]) => retained.has(key) || key.startsWith('preset:')),
+@@ -87 +89 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
 -          Object.entries(d.sessionOrderByAccount).filter(([key]) => retained.has(key)),
-+          Object.entries(d.sessionOrderByAccount).filter(([key]) => retained.has(key) || key.startsWith('__preset_session_order__:')),
-@@ -75 +83 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
--          Object.entries(d.sessionUpdatedAtByAccount).filter(([key]) => retained.has(key)),
-+          Object.entries(d.sessionUpdatedAtByAccount).filter(([key]) => retained.has(key) || key.startsWith('__preset_session_order__:')),
-@@ -76,0 +85 @@ export function createWorkspaceViewStore(): EngineStoreHandle<WorkspaceViewState
-+        // @meta-intent:end dsh-preset-manager workspace.orderAccounts.preset
-diff --git a/packages/preset/agent-presets/README.i18n.yaml b/packages/preset/agent-presets/README.i18n.yaml
-index 7e482db6c2..7b7509ea1d 100644
---- a/packages/preset/agent-presets/README.i18n.yaml
-+++ b/packages/preset/agent-presets/README.i18n.yaml
-@@ -5,2 +5,2 @@
--README.md: 5ddc40cc28a28429522ed324e114134cb59210ff
--README.zh.md: bdb187e7f7aeb9c529bc073de85ec1bb2d3b463a
-+README.md: d8620f799b0eb07727dfbf3854c87eef9d1a47cd
-+README.zh.md: 1b210fe594b9ea1f0778bd430810e0bbb334ada7
-diff --git a/packages/preset/agent-presets/README.md b/packages/preset/agent-presets/README.md
-index 5ddc40cc28..d8620f799b 100644
---- a/packages/preset/agent-presets/README.md
-+++ b/packages/preset/agent-presets/README.md
-@@ -79 +79 @@ A copy is refused when the id is not `[a-z0-9][a-z0-9-]*` (the id becomes a dire
--A session can switch to a different preset only while it has produced nothing — no messages or tool calls. After that, the composition is fixed for the session's life, because swapping tools mid-conversation would leave logged tool calls the new composition cannot make. A committed switch emits `tools/change` because the resolved tool set changed without a registry edit. The switch is also recorded in the session log, so a resumed or forked session rebuilds under the composition it ran.
-+A session can switch to a different preset only while it has produced nothing — no messages or tool calls. The Session Controller owns the Session-addressed Remote endpoint so a cold Session can be published under the requested composition instead of first resuming its recorded one; this package still owns validation, live recomposition, and the committed selection event. After the first turn, the composition is fixed for the session's life, because swapping tools mid-conversation would leave logged tool calls the new composition cannot make. A committed live switch emits `tools/change` because the resolved tool set changed without a registry edit. The switch is also recorded in the session log, so a resumed or forked session rebuilds under the composition it ran.
-diff --git a/packages/preset/agent-presets/README.zh.md b/packages/preset/agent-presets/README.zh.md
-index bdb187e7f7..1b210fe594 100644
---- a/packages/preset/agent-presets/README.zh.md
-+++ b/packages/preset/agent-presets/README.zh.md
-@@ -79 +79 @@ agent-presets:
--会话只有在尚未产出任何内容——没有消息或工具调用——时才能切换到不同的 preset。此后组装在会话的生命周期内固定，因为在对话中途调换工具会留下新组装无法执行的已记录工具调用。已提交的切换会发出 `tools/change`，因为解析后的工具集在没有注册表编辑的情况下发生了变化。切换也会记入会话日志，因此恢复或 fork 的会话会按它运行的组装重建。
-+会话只有在尚未产出任何内容——没有消息或工具调用——时才能切换到不同的 preset。Session Controller 拥有按 Session 寻址的 Remote endpoint，因此冷 Session 可以在请求的组装下发布，而不会先按其已记录组装恢复；本包仍拥有校验、live 重组装与已提交选择事件。首轮开始后，组装在会话的生命周期内固定，因为在对话中途调换工具会留下新组装无法执行的已记录工具调用。已提交的 live 切换会发出 `tools/change`，因为解析后的工具集在没有注册表编辑的情况下发生了变化。切换也会记入会话日志，因此恢复或 fork 的会话会按它运行的组装重建。
-diff --git a/packages/preset/agent-presets/src/index.ts b/packages/preset/agent-presets/src/index.ts
-index e3576868ef..e67ebf1412 100644
---- a/packages/preset/agent-presets/src/index.ts
-+++ b/packages/preset/agent-presets/src/index.ts
-@@ -694 +694 @@ export class AgentPresets extends TypertRemoteService {
--  @Remote('select')
-+  // @meta-intent:begin dsh-preset-manager agentPresets.sessionAddressedSelection
-@@ -706,0 +707 @@ export class AgentPresets extends TypertRemoteService {
-+  // @meta-intent:end dsh-preset-manager agentPresets.sessionAddressedSelection
-diff --git a/packages/session/session-projection-cache/README.i18n.yaml b/packages/session/session-projection-cache/README.i18n.yaml
-index 59fe21bacf..52b34e5809 100644
---- a/packages/session/session-projection-cache/README.i18n.yaml
-+++ b/packages/session/session-projection-cache/README.i18n.yaml
-@@ -5,2 +5,2 @@
--README.md: c5e438a2ededef00a1faa456e9913492a603b51d
--README.zh.md: eab0b81af618558e6f1e5e6bc0c40da3fcc38884
-+README.md: e864ba579300fd9aa95d462e02a790a8403ae8ed
-+README.zh.md: d8fc85d9d920357c08761ffcb56b8914853816bb
-diff --git a/packages/session/session-projection-cache/README.md b/packages/session/session-projection-cache/README.md
-index c5e438a2ed..e864ba5793 100644
---- a/packages/session/session-projection-cache/README.md
-+++ b/packages/session/session-projection-cache/README.md
-@@ -61 +61 @@ Three mandatory points always write: session creation persists the seed-derived
--`cachedSnapshot(meta)` synchronously serves client values from the storage domain's in-memory tables with zero I/O. It accepts only an identity-matching record and version- and schema-matching keys, then returns a `{ asOfSeq, values }` cut at the lowest served-row watermark. It returns `undefined` for an unknown id, unrelated lifecycle, absent or foreign record document, or no usable rows. `coldSnapshot(meta, events)` accepts a complete ordered log, skips the checkpointed prefix while folding, and refreshes the record without reading the persistence layer itself.
-+`cachedSnapshot(meta)` synchronously serves client values from the storage domain's in-memory tables with zero I/O. It accepts only an identity-matching record and version- and schema-matching keys, then returns a `{ asOfSeq, complete, values }` cut at the lowest served-row watermark; `complete` is false when any selected registered client-visible key lacks a usable row. It returns `undefined` for an unknown id, unrelated lifecycle, absent or foreign record document, or no usable rows. `coldSnapshot(meta, events)` accepts a complete ordered log, skips the checkpointed prefix while folding, and schedules a fail-soft record refresh without reading the persistence layer itself.
-diff --git a/packages/session/session-projection-cache/README.zh.md b/packages/session/session-projection-cache/README.zh.md
-index eab0b81af6..d8fc85d9d9 100644
---- a/packages/session/session-projection-cache/README.zh.md
-+++ b/packages/session/session-projection-cache/README.zh.md
-@@ -61 +61 @@ kind: "package-reference"
--`cachedSnapshot(meta)` 以零 I/O 从存储域的内存表同步提供客户端值。它只接受身份匹配的记录以及版本和 schema 均匹配的 key，再按所服务行的最低水位返回 `{ asOfSeq, values }` 切面。对于未知 id、无关生命周期、缺失或外来的记录文档，或没有可用行的情况，它返回 `undefined`。`coldSnapshot(meta, events)` 接受完整有序日志，在折叠时跳过已检查点化的前缀，并在自身不读取持久化层的情况下刷新记录。
-+`cachedSnapshot(meta)` 以零 I/O 从存储域的内存表同步提供客户端值。它只接受身份匹配的记录以及版本和 schema 均匹配的 key，再按所服务行的最低水位返回 `{ asOfSeq, complete, values }` 切面；任何选中的已注册 client-visible key 缺少可用行时，`complete` 为 false。对于未知 id、无关生命周期、缺失或外来的记录文档，或没有可用行的情况，它返回 `undefined`。`coldSnapshot(meta, events)` 接受完整有序日志，在折叠时跳过已检查点化的前缀，并在自身不读取持久化层的情况下调度 fail-soft 记录刷新。
-diff --git a/packages/session/session-projection-cache/src/index.ts b/packages/session/session-projection-cache/src/index.ts
-index 4e067241da..63b02750fd 100644
---- a/packages/session/session-projection-cache/src/index.ts
-+++ b/packages/session/session-projection-cache/src/index.ts
-@@ -59,0 +60,8 @@ export const Config: z<Config> = z.object({
-+// @meta-intent:begin dsh-preset-manager sessionProjectionCache.completeSnapshot
-+/** A zero-I/O cached cut plus whether it covers every selected client-visible unit. */
-+export interface CachedProjectionSnapshot extends ProjectionSnapshot {
-+  /** Whether every selected registered client-visible unit has a usable row. */
-+  readonly complete?: boolean
-+}
-+// @meta-intent:end dsh-preset-manager sessionProjectionCache.completeSnapshot
-+
-@@ -131 +139 @@ export class SessionProjectionCache extends Service {
--  ): ProjectionSnapshot | undefined {
-+  ): CachedProjectionSnapshot | undefined {
-@@ -141 +149,5 @@ export class SessionProjectionCache extends Service {
--    return { asOfSeq, values }
-+    return {
-+      asOfSeq,
-+      complete: this.ctx.sessionProjections.isCheckpointComplete(record.rows, keys),
-+      values,
-+    }
-diff --git a/packages/session/session-projection/README.i18n.yaml b/packages/session/session-projection/README.i18n.yaml
-index 6303cfad25..af28f0fb46 100644
---- a/packages/session/session-projection/README.i18n.yaml
-+++ b/packages/session/session-projection/README.i18n.yaml
-@@ -5,2 +5,2 @@
--README.md: c379abbfbdf145be4dcd7b4825ca349bc7a60f71
--README.zh.md: 17d38e612c778a64f228442f704335e0dc78562e
-+README.md: ba6a29b1ff93ce953f6b0827933c2830a3f976c0
-+README.zh.md: c1c76db0e5bbc066eef43ffc89f2f0f11814126d
-diff --git a/packages/session/session-projection/README.md b/packages/session/session-projection/README.md
-index c379abbfbd..ba6a29b1ff 100644
---- a/packages/session/session-projection/README.md
-+++ b/packages/session/session-projection/README.md
-@@ -129 +129 @@ These limits define where the projection registry needs care at scale. They are
--- **The unit table is process-wide, so key presence is not a per-session capability signal** — a key registered by any agent preset appears in every session's snapshot; a client must read the value rather than treat an absent key as absence of the feature.
-+- **The unit table is process-wide, so key presence is not a per-session capability signal** — a key registered by any agent preset appears in every session's snapshot; a client must read the value rather than treat an absent key as absence of the feature. `isCheckpointComplete(checkpoint, keys?)` reports whether all selected current client-visible units have usable version- and schema-matching rows; host-only units do not participate.
-diff --git a/packages/session/session-projection/README.zh.md b/packages/session/session-projection/README.zh.md
-index 17d38e612c..c1c76db0e5 100644
---- a/packages/session/session-projection/README.zh.md
-+++ b/packages/session/session-projection/README.zh.md
-@@ -129 +129 @@ const { asOfSeq, values } = ctx.sessionProjections.snapshot(session)
--- **单元表是进程级的，因此 key 是否存在不能当作逐会话的能力信号**——任何 agent preset 注册的 key 都会出现在每个会话的快照里；客户端必须读值，不能把 key 缺席当作功能缺席。
-+- **单元表是进程级的，因此 key 是否存在不能当作逐会话的能力信号**——任何 agent preset 注册的 key 都会出现在每个会话的快照里；客户端必须读值，不能把 key 缺席当作功能缺席。`isCheckpointComplete(checkpoint, keys?)` 报告全部选中且当前 client-visible 的单元是否都有版本与 schema 匹配的可用行；host-only 单元不参与判断。
-diff --git a/packages/session/session-projection/src/index.ts b/packages/session/session-projection/src/index.ts
-index 0a11f037b6..4e619ec0e4 100644
---- a/packages/session/session-projection/src/index.ts
-+++ b/packages/session/session-projection/src/index.ts
-@@ -452,0 +453,23 @@ export class SessionProjectionRegistry extends Service {
-+  // @meta-intent:begin dsh-preset-manager sessionProjection.checkpointCompleteness
-+  /**
-+   * Report whether every selected client-visible unit has a usable checkpoint row.
-+   * Host-only units do not participate.
-+   * @param checkpoint - persisted rows for one Session.
-+   * @param keys - optional client-visible keys required by the consumer.
-+   * @returns whether every selected registered client-visible unit can be viewed.
-+   */
-+  isCheckpointComplete(
-+    checkpoint: ProjectionCheckpoint,
-+    keys?: readonly Extract<keyof SessionProjectionMap, string>[],
-+  ): boolean {
-+    const values = this.viewCheckpoint(checkpoint, keys)
-+    const selected = keys === undefined ? undefined : new Set<string>(keys)
-+    for (const registration of this.registrations.values()) {
-+      if (registration.def.wire === undefined) continue
-+      if (selected !== undefined && !selected.has(registration.def.key)) continue
-+      if (!(registration.def.key in values)) return false
-+    }
-+    return true
-+  }
-+  // @meta-intent:end dsh-preset-manager sessionProjection.checkpointCompleteness
-+
-diff --git a/scripts/gen-cordis-catalog.ts b/scripts/gen-cordis-catalog.ts
-index eaaccfcb20..5b23256e9f 100644
---- a/scripts/gen-cordis-catalog.ts
-+++ b/scripts/gen-cordis-catalog.ts
-@@ -98,0 +99,3 @@ export const SERVICE_PAGE: Record<string, string> = {
-+  // @meta-intent:begin dsh-preset-manager session.agentPresetSelectionCatalog
-+  sessionAgentPresets: 'session.md',
-+  // @meta-intent:end dsh-preset-manager session.agentPresetSelectionCatalog
-@@ -625,0 +629,3 @@ export const LINK_MAP: Record<string, string> = {
-+  // @meta-intent:begin dsh-preset-manager sessionProjectionCache.completeSnapshotCatalog
-+  CachedProjectionSnapshot: 'session-projection.md',
-+  // @meta-intent:end dsh-preset-manager sessionProjectionCache.completeSnapshotCatalog
-diff --git a/packages/api/session-controller/src/preset-selection.ts b/packages/api/session-controller/src/preset-selection.ts
-new file mode 100644
-index 0000000000..1e23ab0a62
---- /dev/null
-+++ b/packages/api/session-controller/src/preset-selection.ts
-@@ -0,0 +1,37 @@
-+// @meta-intent:begin dsh-preset-manager session.agentPresetSelectionRemote
-+/** Session-addressed Host adapter for Agent preset selection. */
-+
-+import { Context } from '@deepseek-ai/cordis'
-+import type { SessionId } from '@deepseek-ai/dsh-session'
-+import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-+
-+declare module '@deepseek-ai/cordis' {
-+  interface Context {
-+    /** Session-addressed Host adapter for the `agentPresets/select` endpoint. */
-+    sessionAgentPresets: SessionAgentPresets
-+  }
-+}
-+
-+/** Owns the raw-Session-id `agentPresets/select` Remote endpoint. */
-+export class SessionAgentPresets extends TypertRemoteService {
-+  static inject = ['sessionController']
-+
-+  /** @param ctx - Host context carrying the Session Controller. */
-+  constructor(ctx: Context) {
-+    super(ctx, 'sessionAgentPresets', { namespace: 'agentPresets' })
-+  }
-+
-+  /**
-+   * Select a preset through the Session Controller activation transaction.
-+   * @param sessionId - live or persisted ordinary Session identity.
-+   * @param agentPreset - target preset id.
-+   * @returns the preset id committed to the Session.
-+   */
-+  @Remote('select')
-+  select(sessionId: SessionId, agentPreset: string): Promise<string> {
-+    return this.ctx.sessionController.selectAgentPreset(sessionId, agentPreset)
-+  }
-+}
-+
-+export default SessionAgentPresets
-+// @meta-intent:end dsh-preset-manager session.agentPresetSelectionRemote
++          Object.entries(d.sessionOrderByAccount).filter(([key]) => retained.has(key) || key.startsWith('preset:')),

@@ -1,30 +1,12 @@
 /** Plugin-owned styling; official Workspace rows keep their own CSS authority. */
 const CSS = `
-.pm-root { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.pm-list {
-  display: flex; flex-direction: column; padding: 0 var(--dsw-sidebar-inline-padding)
-    calc(var(--dsw-session-list-edge-inset) + 4px); overflow-y: auto; min-height: 0; flex: 1;
-}
-.pm-status, .pm-empty {
+.pm-status {
   padding: 10px 12px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-tertiary);
 }
-.pm-empty { color: var(--dsw-alias-label-dimmed); }
 .pm-retry {
   border: none; background: transparent; padding: 0; font-size: 12px; line-height: 18px;
   color: var(--dsw-alias-state-business-primary); cursor: pointer;
 }
-.pm-notice {
-  flex: none; margin: 0 var(--dsw-sidebar-inline-padding) 6px; padding: 6px 12px;
-  font-size: 12px; line-height: 18px; border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 6px; color: var(--dsw-alias-state-warn-primary);
-}
-.pm-meta-items { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.pm-badge {
-  flex: none; padding: 0 6px; border-radius: 8px; font-size: 11px; line-height: 16px;
-  color: var(--dsw-alias-label-tertiary); border: 1px solid var(--dsw-alias-border-l2);
-}
-.pm-badge-broken { color: var(--dsw-alias-state-error-primary); }
-.pm-group-count { flex: none; font-size: 12px; line-height: 20px; color: var(--dsw-alias-label-tertiary); }
 .pm-action-contents { display: contents; }
 .pm-icon-button {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
@@ -86,16 +68,8 @@ export const STYLE_ELEMENT_ID = 'dsh-preset-manager-styles'
 
 /** Class names for the plugin-only decorations and dialogs. */
 export const css = {
-  root: 'pm-root',
-  list: 'pm-list',
   status: 'pm-status',
-  empty: 'pm-empty',
   retry: 'pm-retry',
-  notice: 'pm-notice',
-  metaItems: 'pm-meta-items',
-  badge: 'pm-badge',
-  badgeBroken: 'pm-badge-broken',
-  groupCount: 'pm-group-count',
   actionContents: 'pm-action-contents',
   iconButton: 'pm-icon-button',
   seatRoot: 'pm-seat-root',
@@ -128,5 +102,3 @@ export function installStyles(): () => void {
   document.head.appendChild(style)
   return () => { style.remove() }
 }
-
-installStyles()

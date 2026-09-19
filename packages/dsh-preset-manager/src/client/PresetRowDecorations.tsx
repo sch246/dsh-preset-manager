@@ -3,7 +3,6 @@ import { useState } from 'react'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { IconPlusOutline16, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
-import type { PresetGroupNode } from './roster.ts'
 import { PresetMenu } from './PresetMenu.tsx'
 import { css } from './styles.ts'
 
@@ -13,29 +12,11 @@ export interface WorkspaceChoice {
   title: string
 }
 
-/** Preset facts occupying the official project row's trailing metadata seat. */
-export function PresetRowMeta({ group, t }: {
-  group: PresetGroupNode
-  t: PropsLocale<'presetManager'>['t']
-}) {
-  return (
-    <span className={css.metaItems}>
-      {group.broken && <span className={`${css.badge} ${css.badgeBroken}`}>{t('preset.broken')}</span>}
-      {group.hidden && <span className={css.badge}>{t('preset.hidden')}</span>}
-      <span className={css.groupCount}>
-        {group.sessionCount === 1
-          ? t('sessions.count.one', { n: group.sessionCount })
-          : t('sessions.count.other', { n: group.sessionCount })}
-      </span>
-    </span>
-  )
-}
-
 /** Preset management controls occupying the official project row action seat. */
 export function PresetRowActions({
   group, workspaces, onStartSession, onRename, onHide, onUnhide, t,
 }: {
-  group: PresetGroupNode
+  group: { label: string; hidden: boolean; broken: boolean }
   workspaces: readonly WorkspaceChoice[]
   onStartSession: (workspaceId: WorkspaceId | undefined) => void
   onRename: () => void

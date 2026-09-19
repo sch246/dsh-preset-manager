@@ -5,8 +5,8 @@ set -euo pipefail
 : "${DSH_HOME:?set DSH_HOME}"
 : "${DSH_PROFILE:?set DSH_PROFILE}"
 : "${DSH_CHECKOUT:?set DSH_CHECKOUT}"
-TSC="${DSH_BUILD_TOOLS:-$DSH_CHECKOUT/node_modules}/typescript/bin/tsc"
-TSDOWN="${DSH_BUILD_TOOLS:-$DSH_CHECKOUT/node_modules}/tsdown/dist/run.mjs"
+TSC="$DSH_CHECKOUT/node_modules/typescript/bin/tsc"
+TSDOWN="$DSH_CHECKOUT/node_modules/tsdown/dist/run.mjs"
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROFILE="${DSH_PROFILE:?set DSH_PROFILE}"
@@ -48,14 +48,7 @@ verify_source_markers() {
     packages/client/ui-workspace/src/client/contract/slots.ts
     packages/client/ui-workspace/src/client/rows/Rows.tsx
     packages/client/ui-workspace/src/client/rows/Rows.module.css
-    packages/api/session-controller/src/list.ts
-    packages/api/session-controller/src/agent.ts
-    packages/api/session-controller/src/index.ts
-    packages/api/session-controller/src/preset-selection.ts
-    packages/preset/agent-presets/src/index.ts
-    packages/session/session-projection/src/index.ts
-    packages/session/session-projection-cache/src/index.ts
-    scripts/gen-cordis-catalog.ts
+    packages/client/ui-workspace/src/client/preset-tree.ts
   )
   for path in "${paths[@]}"; do
     if ! grep -Fq "$needle" "$CHECKOUT/$path"; then
@@ -96,9 +89,9 @@ verify_source_markers
   echo "patch_applied_by_setup=$PATCH_APPLIED_BY_SETUP"
   echo "host_head=$(git -C "$CHECKOUT" rev-parse HEAD)"
   echo "marker_schema=meta-intent-source-region/0.1"
-  echo "regions=sidebar.workspaces.presetGroups,workspace.rows.alternateGrouping,workspace.rows.projectExtension,workspace.rows.sessionMetadata,workspace.rows.presetOwner,workspace.groupBy.preset,workspace.orderBy.refresh,session.list.backfillIncompleteProjections,sessionProjection.checkpointCompleteness,sessionProjectionCache.completeSnapshot,session.agentPresetSelection,session.agentPresetSelectionAssembly,session.agentPresetSelectionRemote,session.agentPresetSelectionCatalog,agentPresets.sessionAddressedSelection"
+  echo "regions=workspace.presetGroups,workspace.presetTree,workspace.presetTreeRegistration,workspace.rowMetadata,workspace.presetAccounts"
   echo "generators=node --import tsx/esm scripts/gen-client-catalog.ts|node --import tsx/esm scripts/gen-cordis-api.ts"
-  echo "generated_catalogs=packages/extensions/cordis-client-runner/src/client/slot-catalog.ts,packages/extensions/tool-cordis/src/api-catalog.ts,docs/subsystems/session-projection.md,docs/subsystems/session-projection.zh.md,docs/subsystems/session-projection.i18n.yaml"
+  echo "generated_catalogs=packages/extensions/cordis-client-runner/src/client/slot-catalog.ts,packages/extensions/tool-cordis/src/api-catalog.ts"
 } > "$STATE_FILE"
 
 regenerate_shared_catalogs

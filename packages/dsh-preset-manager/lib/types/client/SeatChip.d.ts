@@ -1,5 +1,5 @@
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store';
-import type { InjectFace, PropsLocale, PropsRuntime, PropsStore } from '@deepseek-ai/dsh-client-ui-slots';
+import type { InjectFace, PropsLocale, PropsRuntime, PropsStore, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots';
 import { type RosterEntry, type RosterSnapshot } from './roster.ts';
 import type { PresetManagerKey } from './locales.ts';
 import type { createPresetManagerStore } from './stores.ts';
@@ -31,7 +31,13 @@ export interface SeatChipInjected {
     unsetDefault: (id: string) => Promise<PresetManagerKey | undefined>;
 }
 /** Full component props: hero seat + shared store + inject face + locale. */
-export type SeatChipProps = PropsRuntime<'conversation.hero.agentPreset'> & PropsStore<ReturnType<typeof createPresetManagerStore>> & InjectFace<SeatChipInjected> & PropsLocale<'presetManager'>;
+export type SeatChipProps = PropsRuntime<'conversation.hero.agentPreset.manager'> & PropsStore<ReturnType<typeof createPresetManagerStore>> & InjectFace<SeatChipInjected> & PropsLocale<'presetManager'>;
+/**
+ * Keep display state shared when the hero acquires a Session binding.
+ * @param props - root child renderer.
+ * @returns the root-scoped display manager.
+ */
+export declare function SeatRoot({ renderSlot }: PropsRenderSlots<'conversation.hero.agentPreset.manager'>): import("react").ReactNode;
 /**
  * Render the shadow new-session chip.
  * @param props - composed slot props.

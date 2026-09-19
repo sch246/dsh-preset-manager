@@ -2,16 +2,8 @@
 export declare const STYLE_ELEMENT_ID = "dsh-preset-manager-styles";
 /** Class names for the plugin-only decorations and dialogs. */
 export declare const css: {
-    readonly root: "pm-root";
-    readonly list: "pm-list";
     readonly status: "pm-status";
-    readonly empty: "pm-empty";
     readonly retry: "pm-retry";
-    readonly notice: "pm-notice";
-    readonly metaItems: "pm-meta-items";
-    readonly badge: "pm-badge";
-    readonly badgeBroken: "pm-badge-broken";
-    readonly groupCount: "pm-group-count";
     readonly actionContents: "pm-action-contents";
     readonly iconButton: "pm-icon-button";
     readonly seatRoot: "pm-seat-root";

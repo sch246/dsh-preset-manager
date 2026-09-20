@@ -17,8 +17,11 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
         /** Occurrence-bound selector beneath the official Session-maybe hero position. */
         'conversation.hero.agentPreset.manager': {
             kind: 'single';
-            scope: 'session-maybe';
-            owner: Record<never, never>;
+            scope: 'root';
+            owner: {
+                seatKey: string;
+                main: boolean;
+            };
         };
     }
     interface LocaleNamespaceMap {

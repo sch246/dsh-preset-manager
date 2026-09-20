@@ -26,7 +26,7 @@ PresetGroups 只把派生 roster 转成描述，PresetGroupActions 负责组操�
 
 ## 新会话选择器
 
-插件以 priority -1 覆盖 conversation.hero.agentPreset。session-maybe 席位中的 SeatRoot 声明同 scope 的 conversation.hero.agentPreset.manager 子席位；SeatChip 因而接收所在 Conversation occurrence 的 Session id，同时使用与侧栏相同的 root 显示 store。
+插件以 priority -1 覆盖 conversation.hero.agentPreset。session-maybe 席位中的 SeatRoot 把所在 Conversation occurrence 的 Session id 与主视图资格作为 owner props 传给 root-scoped conversation.hero.agentPreset.manager 子席位；SeatChip 以该 id 寻址控制器，同时使用与侧栏相同的 root 显示 store。共享 store handle 只挂载在 root scope。
 
 SeatController 按席位传入的 Session id 管理当前选择，不扫描主视图寻找另一个 Session；无 Session 时的手动选择由共享的一次性 stage 交给随后绑定的空白 Session。初始候选依次来自显式默认、当前或最近会话预设、可见健康名单第一项。手动选择不被后续默认刷新覆盖。Host select 确认后更新显示；旧 occurrence 的响应不能覆盖当前页面，失败保留实际选择与可见错误。
 

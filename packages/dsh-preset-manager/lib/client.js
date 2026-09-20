@@ -632,33 +632,60 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 		* → managed-order priority. Repeating the selected row sets or clears the
 		* explicit user default.
 		*/
+		const UNBOUND_SEAT_KEY = "unbound";
+		const SESSION_SEAT_PREFIX = "session:";
+		/**
+		* Address one official Hero occurrence without mounting the display store on its Session scope.
+		* @param sessionId - occurrence Session, when one exists.
+		* @returns stable key for the injected seat source family.
+		*/
+		function seatKeyOf(sessionId) {
+			return sessionId === void 0 ? UNBOUND_SEAT_KEY : `${SESSION_SEAT_PREFIX}${sessionId}`;
+		}
+		/**
+		* Recover the occurrence Session from an internally generated seat key.
+		* @param key - key produced by {@link seatKeyOf}.
+		* @returns occurrence Session, or undefined before one exists.
+		*/
+		function sessionIdOfSeatKey(key) {
+			if (key === UNBOUND_SEAT_KEY) return void 0;
+			if (!key.startsWith(SESSION_SEAT_PREFIX)) throw new Error(`invalid preset-manager seat key: ${key}`);
+			return key.slice(8);
+		}
 		/**
 		* Forward the official Hero occurrence into the plugin's selector child.
 		* @param props - Session-maybe child renderer.
 		* @returns the occurrence-bound display manager.
 		*/
-		function SeatRoot({ renderSlot }) {
-			return renderSlot("conversation.hero.agentPreset.manager", {});
+		function SeatRoot({ sessionId, useSessionRetainInfo, renderSlot }) {
+			const main = useSessionRetainInfo((info) => sessionId === void 0 || (info?.retainedBy.mainView ?? 0) > 0);
+			return renderSlot("conversation.hero.agentPreset.manager", {
+				seatKey: seatKeyOf(sessionId),
+				main
+			});
 		}
 		/**
 		* Render the shadow new-session chip.
 		* @param props - composed slot props.
 		* @returns the chip, or null when no selectable preset remains.
 		*/
-		function SeatChip({ sessionId, useSessionRetainInfo, useRoster, useStore, useSeat, load, sync, select, setDefault, unsetDefault, t }) {
+		function SeatChip({ seatKey, main, useRoster, useStore, useSeat, load, sync, select, setDefault, unsetDefault, t }) {
 			const rosterSnapshot = useRoster((snapshot) => snapshot);
 			const state = useStore((s) => s);
-			const seat = useSeat((snapshot) => snapshot);
-			const main = useSessionRetainInfo((info) => sessionId === void 0 || (info?.retainedBy.mainView ?? 0) > 0);
+			const seat = useSeat(seatKey, (snapshot) => {
+				if (snapshot === void 0) throw new Error(`missing preset-manager seat: ${seatKey}`);
+				return snapshot;
+			});
 			(0, react.useEffect)(() => {
 				load();
 			}, [load]);
 			const roster = (0, react.useMemo)(() => deriveRoster(rosterSnapshot.presets, state), [rosterSnapshot.presets, state]);
 			(0, react.useEffect)(() => {
-				if (rosterSnapshot.status === "ready") sync(roster);
+				if (rosterSnapshot.status === "ready") sync(seatKey, roster);
 			}, [
 				rosterSnapshot.status,
 				roster,
+				seatKey,
 				sync
 			]);
 			const options = (0, react.useMemo)(() => projectSeatOptions(roster, seat.current), [roster, seat.current]);
@@ -708,11 +735,11 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 							const action = classifySeatPick(chosen.id, defaultId, id);
 							setNotice(null);
 							if (action === "select") {
-								select(id);
+								select(seatKey, id);
 								return;
 							}
 							setDefaultBusy(true);
-							(action === "set-default" ? setDefault(id) : unsetDefault(id)).then((failure) => {
+							(action === "set-default" ? setDefault(seatKey, id) : unsetDefault(seatKey, id)).then((failure) => {
 								setNotice(failure ?? null);
 							}).catch(() => {
 								setNotice("action.failed");
@@ -1256,26 +1283,23 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 					const stop = scope.sessions.list.subscribe(() => {
 						for (const seat of seats.values()) seat.apply();
 					});
-					const seatInjected = (sessionId, actions) => {
-						const seatCtl = seatFor(sessionId);
+					const seatInjected = (actions) => {
 						if (actions !== void 0) currentActions = actions;
 						controller.projectDefault(actions);
 						return {
-							hooks: {
-								seat: seatCtl.store,
-								roster: controller.store
-							},
+							hooks: { roster: controller.store },
+							keyedHooks: { seat: (key) => seatFor(sessionIdOfSeatKey(key)).store },
 							load: () => controller.load(actions),
-							sync: (roster) => {
-								seatCtl.sync(roster);
+							sync: (key, roster) => {
+								seatFor(sessionIdOfSeatKey(key)).sync(roster);
 							},
-							select: (id) => seatCtl.select(id),
-							setDefault: (id) => {
-								seatCtl.retainSelection(id);
+							select: (key, id) => seatFor(sessionIdOfSeatKey(key)).select(id),
+							setDefault: (key, id) => {
+								seatFor(sessionIdOfSeatKey(key)).retainSelection(id);
 								return controller.setDefault(id);
 							},
-							unsetDefault: (id) => {
-								seatCtl.retainSelection(id);
+							unsetDefault: (key, id) => {
+								seatFor(sessionIdOfSeatKey(key)).retainSelection(id);
 								return controller.unsetDefault(id);
 							}
 						};
@@ -1285,7 +1309,7 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 						priority: -1,
 						children: { "conversation.hero.agentPreset.manager": {
 							kind: "single",
-							scope: "session-maybe"
+							scope: "root"
 						} }
 					}, SeatRoot);
 					const seat = scope.slots.register({

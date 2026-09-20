@@ -1,7 +1,7 @@
 {
   "$schema": "meta-intent/0.2/state",
   "id": "dsh-preset-manager",
-  "revision": "0.1.0-draft.28",
+  "revision": "0.1.0-draft.29",
   "status": "draft",
   "document": "STATE.md",
   "logs": [
@@ -31,7 +31,8 @@
     "../logs/2026-09-07-workspace-standardization.md",
     "../logs/2026-09-08-seat-session-selection-mismatch.md",
     "../logs/2026-09-19-official-tree-reconstruction.md",
-    "../logs/2026-09-20-hero-occurrence-and-install-scope.md"
+    "../logs/2026-09-20-hero-occurrence-and-install-scope.md",
+    "../logs/2026-09-20-hero-shadow-store-scope-mismatch.md"
   ],
   "protocol": {
     "id": "meta-intent",

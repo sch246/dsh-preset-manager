@@ -11,6 +11,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import type { InjectFace, PropsLocale, PropsRuntime, PropsStore, PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import { IconAgentPresetOutline16, IconChevronDownOutline14, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
 // Type-only: pulls the ui-conversation SlotMap merge (the hero seat).
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { deriveRoster, type PresetManagerState, type RosterEntry, type RosterSnapshot } from './roster.ts'
@@ -31,21 +32,23 @@ export interface SeatState {
 /** Registration-side business face for the shadow chip. */
 export interface SeatChipInjected {
   hooks: {
-    /** Seat snapshot bound by the renderer as useSeat. */
-    seat: SnapshotStore<SeatState>
     /** Roster snapshot bound by the renderer as useRoster (shared with the tree). */
     roster: SnapshotStore<RosterSnapshot>
+  }
+  keyedHooks: {
+    /** Resolve the seat snapshot addressed by one official Hero occurrence. */
+    seat: (key: string) => SnapshotStore<SeatState>
   }
   /** Read roster and explicit user default before the chip first renders. */
   load: () => Promise<void>
   /** Resolve initial priority from the ready, managed-order roster. */
-  sync: (roster: readonly RosterEntry[]) => void
+  sync: (seatKey: string, roster: readonly RosterEntry[]) => void
   /** Stage one preset for the next session. */
-  select: (id: string) => Promise<void>
+  select: (seatKey: string, id: string) => Promise<void>
   /** Persist the selected preset as the explicit user default. */
-  setDefault: (id: string) => Promise<PresetManagerKey | undefined>
+  setDefault: (seatKey: string, id: string) => Promise<PresetManagerKey | undefined>
   /** Clear the selected preset from the official settings user layer. */
-  unsetDefault: (id: string) => Promise<PresetManagerKey | undefined>
+  unsetDefault: (seatKey: string, id: string) => Promise<PresetManagerKey | undefined>
 }
 
 /** Full component props: hero seat + shared store + inject face + locale. */
@@ -55,13 +58,40 @@ export type SeatChipProps =
   & InjectFace<SeatChipInjected>
   & PropsLocale<'presetManager'>
 
+const UNBOUND_SEAT_KEY = 'unbound'
+const SESSION_SEAT_PREFIX = 'session:'
+
+/**
+ * Address one official Hero occurrence without mounting the display store on its Session scope.
+ * @param sessionId - occurrence Session, when one exists.
+ * @returns stable key for the injected seat source family.
+ */
+export function seatKeyOf(sessionId: SessionId | undefined): string {
+  return sessionId === undefined ? UNBOUND_SEAT_KEY : `${SESSION_SEAT_PREFIX}${sessionId}`
+}
+
+/**
+ * Recover the occurrence Session from an internally generated seat key.
+ * @param key - key produced by {@link seatKeyOf}.
+ * @returns occurrence Session, or undefined before one exists.
+ */
+export function sessionIdOfSeatKey(key: string): SessionId | undefined {
+  if (key === UNBOUND_SEAT_KEY) return undefined
+  if (!key.startsWith(SESSION_SEAT_PREFIX)) throw new Error(`invalid preset-manager seat key: ${key}`)
+  return key.slice(SESSION_SEAT_PREFIX.length) as SessionId
+}
+
 /**
  * Forward the official Hero occurrence into the plugin's selector child.
  * @param props - Session-maybe child renderer.
  * @returns the occurrence-bound display manager.
  */
-export function SeatRoot({ renderSlot }: PropsRenderSlots<'conversation.hero.agentPreset.manager'>) {
-  return renderSlot('conversation.hero.agentPreset.manager', {})
+export function SeatRoot({
+  sessionId, useSessionRetainInfo, renderSlot,
+}: PropsRuntime<'conversation.hero.agentPreset'> & PropsRenderSlots<'conversation.hero.agentPreset.manager'>) {
+  const main = useSessionRetainInfo(info => sessionId === undefined
+    || (info?.retainedBy.mainView ?? 0) > 0)
+  return renderSlot('conversation.hero.agentPreset.manager', { seatKey: seatKeyOf(sessionId), main })
 }
 
 /**
@@ -70,14 +100,15 @@ export function SeatRoot({ renderSlot }: PropsRenderSlots<'conversation.hero.age
  * @returns the chip, or null when no selectable preset remains.
  */
 export function SeatChip({
-  sessionId, useSessionRetainInfo, useRoster, useStore, useSeat,
+  seatKey, main, useRoster, useStore, useSeat,
   load, sync, select, setDefault, unsetDefault, t,
 }: SeatChipProps) {
   const rosterSnapshot = useRoster(snapshot => snapshot)
   const state = useStore((s: PresetManagerState) => s)
-  const seat = useSeat(snapshot => snapshot)
-  const main = useSessionRetainInfo(info => sessionId === undefined
-    || (info?.retainedBy.mainView ?? 0) > 0)
+  const seat = useSeat(seatKey, (snapshot) => {
+    if (snapshot === undefined) throw new Error(`missing preset-manager seat: ${seatKey}`)
+    return snapshot
+  })
 
   useEffect(() => {
     void load()
@@ -88,8 +119,8 @@ export function SeatChip({
     [rosterSnapshot.presets, state],
   )
   useEffect(() => {
-    if (rosterSnapshot.status === 'ready') sync(roster)
-  }, [rosterSnapshot.status, roster, sync])
+    if (rosterSnapshot.status === 'ready') sync(seatKey, roster)
+  }, [rosterSnapshot.status, roster, seatKey, sync])
   const options = useMemo(
     () => projectSeatOptions(roster, seat.current),
     [roster, seat.current],
@@ -134,11 +165,11 @@ export function SeatChip({
           const action = classifySeatPick(chosen.id, defaultId, id)
           setNotice(null)
           if (action === 'select') {
-            void select(id)
+            void select(seatKey, id)
             return
           }
           setDefaultBusy(true)
-          const write = action === 'set-default' ? setDefault(id) : unsetDefault(id)
+          const write = action === 'set-default' ? setDefault(seatKey, id) : unsetDefault(seatKey, id)
           void write
             .then((failure) => { setNotice(failure ?? null) })
             .catch(() => { setNotice('action.failed') })

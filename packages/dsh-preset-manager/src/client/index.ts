@@ -34,7 +34,9 @@ import { en, zh, type PresetManagerKey } from './locales.ts'
 import type { HostPreset, PresetManagerState, ProjectedPreset, RosterEntry, RosterSnapshot } from './roster.ts'
 import { planHide, planUnhide } from './roster.ts'
 import { PresetGroups, PresetGroupActions, type PresetGroupsInjected } from './PresetGroups.tsx'
-import { SeatChip, SeatRoot, type SeatChipInjected, type SeatState } from './SeatChip.tsx'
+import {
+  sessionIdOfSeatKey, SeatChip, SeatRoot, type SeatChipInjected, type SeatState,
+} from './SeatChip.tsx'
 import { startPresetSession } from './start-session.ts'
 import { createPresetManagerStore, type PresetManagerBakedActions } from './stores.ts'
 import { installStyles } from './styles.ts'
@@ -45,7 +47,11 @@ const AGENT_PRESET_SETTINGS_NS = 'agent-presets'
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
     /** Occurrence-bound selector beneath the official Session-maybe hero position. */
-    'conversation.hero.agentPreset.manager': { kind: 'single'; scope: 'session-maybe'; owner: Record<never, never> }
+    'conversation.hero.agentPreset.manager': {
+      kind: 'single'
+      scope: 'root'
+      owner: { seatKey: string; main: boolean }
+    }
   }
   interface LocaleNamespaceMap {
     /** The preset tree and shadow chip copy. */
@@ -520,22 +526,25 @@ export function apply(ctx: ClientContext): void {
         for (const seat of seats.values()) void seat.apply()
       })
       const seatInjected = (
-        sessionId: SessionId | undefined,
         actions: PresetManagerBakedActions | undefined,
       ): SeatChipInjected => {
-        const seatCtl = seatFor(sessionId)
         if (actions !== undefined) currentActions = actions
         controller.projectDefault(actions)
         return {
-          hooks: { seat: seatCtl.store, roster: controller.store },
+          hooks: { roster: controller.store },
+          keyedHooks: {
+            seat: key => seatFor(sessionIdOfSeatKey(key)).store,
+          },
           load: () => controller.load(actions),
-          sync: roster => { seatCtl.sync(roster) },
-          select: (id: string) => seatCtl.select(id),
-          setDefault: (id) => {
+          sync: (key, roster) => { seatFor(sessionIdOfSeatKey(key)).sync(roster) },
+          select: (key, id) => seatFor(sessionIdOfSeatKey(key)).select(id),
+          setDefault: (key, id) => {
+            const seatCtl = seatFor(sessionIdOfSeatKey(key))
             seatCtl.retainSelection(id)
             return controller.setDefault(id)
           },
-          unsetDefault: (id) => {
+          unsetDefault: (key, id) => {
+            const seatCtl = seatFor(sessionIdOfSeatKey(key))
             seatCtl.retainSelection(id)
             return controller.unsetDefault(id)
           },
@@ -545,7 +554,7 @@ export function apply(ctx: ClientContext): void {
         name: 'conversation.hero.agentPreset',
         // Shadow the official chip (priority 0) without replacing its entry.
         priority: -1,
-        children: { 'conversation.hero.agentPreset.manager': { kind: 'single', scope: 'session-maybe' } },
+        children: { 'conversation.hero.agentPreset.manager': { kind: 'single', scope: 'root' } },
       }, SeatRoot)
       const seat = scope.slots.register({
         name: 'conversation.hero.agentPreset.manager',

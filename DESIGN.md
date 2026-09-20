@@ -26,14 +26,14 @@ PresetGroups 只把派生 roster 转成描述，PresetGroupActions 负责组操�
 
 ## 新会话选择器
 
-插件以 priority -1 覆盖 conversation.hero.agentPreset。session-maybe 席位中的 SeatRoot 声明 root 子席位 conversation.hero.agentPreset.manager；SeatChip 在该子席位使用与侧栏相同的 root 显示 store，避免混用不同 scope 的 store handle。
+插件以 priority -1 覆盖 conversation.hero.agentPreset。session-maybe 席位中的 SeatRoot 声明同 scope 的 conversation.hero.agentPreset.manager 子席位；SeatChip 因而接收所在 Conversation occurrence 的 Session id，同时使用与侧栏相同的 root 显示 store。
 
-SeatController 按主视图保留的 Session id 管理当前选择；初始候选依次来自显式默认、当前或最近会话预设、可见健康名单第一项。手动选择不被后续默认刷新覆盖。Host select 确认后更新显示；旧页面响应不能覆盖当前页面，失败保留实际选择与可见错误。
+SeatController 按席位传入的 Session id 管理当前选择，不扫描主视图寻找另一个 Session；无 Session 时的手动选择由共享的一次性 stage 交给随后绑定的空白 Session。初始候选依次来自显式默认、当前或最近会话预设、可见健康名单第一项。手动选择不被后续默认刷新覆盖。Host select 确认后更新显示；旧 occurrence 的响应不能覆盖当前页面，失败保留实际选择与可见错误。
 
 组行新会话先连接工作区，再对目标 Session 执行 select，成功后使用官方 openSession 导航。选择器重复选择当前项是唯一默认写入口，使用官方 settings update 或 unset；设置页外部变更复用同一 mirror 投影。
 
 ## 补丁与产物
 
-静态补丁只持有 ui-workspace 源码与包 README 的增量。共享 API/slot catalog 从全部当前贡献重生成，不属于静态补丁。Host 编译使用目标 checkout 的工具，插件编译使用声明的独立工具。安装与回滚凭据记录补丁 SHA 和实际应用归属；漂移时不强制撤销。
+静态补丁只持有 ui-workspace 源码与包 README 的增量。共享 API/slot catalog 从全部当前贡献重生成，不属于静态补丁。插件编译使用声明的独立工具；安装和移除不运行 Host 全量构建或服务重启。安装与回滚凭据记录补丁 SHA 和实际应用归属；漂移时不强制撤销。
 
 官方 authoring、Session 激活、投影缓存、搜索、会话操作和导航均不由插件补丁接管。源码、Bundle、编译配置和已跟踪产物位于 packages/dsh-preset-manager；维护命令见 [README](README.md)。

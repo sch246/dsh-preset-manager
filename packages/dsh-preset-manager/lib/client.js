@@ -633,9 +633,9 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 		* explicit user default.
 		*/
 		/**
-		* Keep display state shared when the hero acquires a Session binding.
-		* @param props - root child renderer.
-		* @returns the root-scoped display manager.
+		* Forward the official Hero occurrence into the plugin's selector child.
+		* @param props - Session-maybe child renderer.
+		* @returns the occurrence-bound display manager.
 		*/
 		function SeatRoot({ renderSlot }) {
 			return renderSlot("conversation.hero.agentPreset.manager", {});
@@ -645,10 +645,11 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 		* @param props - composed slot props.
 		* @returns the chip, or null when no selectable preset remains.
 		*/
-		function SeatChip({ useRoster, useStore, useSeat, load, sync, select, setDefault, unsetDefault, t }) {
+		function SeatChip({ sessionId, useSessionRetainInfo, useRoster, useStore, useSeat, load, sync, select, setDefault, unsetDefault, t }) {
 			const rosterSnapshot = useRoster((snapshot) => snapshot);
 			const state = useStore((s) => s);
 			const seat = useSeat((snapshot) => snapshot);
+			const main = useSessionRetainInfo((info) => sessionId === void 0 || (info?.retainedBy.mainView ?? 0) > 0);
 			(0, react.useEffect)(() => {
 				load();
 			}, [load]);
@@ -666,7 +667,7 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 			const [open, setOpen] = (0, react.useState)(false);
 			const [notice, setNotice] = (0, react.useState)(null);
 			const [defaultBusy, setDefaultBusy] = (0, react.useState)(false);
-			if (chosen === void 0) return null;
+			if (!main || chosen === void 0) return null;
 			return /* @__PURE__ */ (0, react_jsx_runtime.jsxs)("span", {
 				className: css.seatRoot,
 				children: [
@@ -769,7 +770,6 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 					console.warn("preset selection failed:", selected);
 					return "action.failed";
 				}
-				actions.acceptSelection(sessionId, selected.value);
 				actions.open(sessionId);
 				return;
 			} catch (error) {
@@ -995,6 +995,7 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 			remote;
 			currentSession;
 			recentPresets;
+			staged;
 			store = (0, _deepseek_ai_dsh_client_store.createSnapshotStore)({
 				current: "",
 				error: null,
@@ -1011,10 +1012,11 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 			flight;
 			disposed = false;
 			generation = 0;
-			constructor(remote, currentSession, recentPresets) {
+			constructor(remote, currentSession, recentPresets, staged) {
 				this.remote = remote;
 				this.currentSession = currentSession;
 				this.recentPresets = recentPresets;
+				this.staged = staged;
 			}
 			set(patch) {
 				if (this.disposed) return;
@@ -1044,35 +1046,23 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 			sync(roster) {
 				this.roster = roster.filter((entry) => !entry.hidden && !entry.broken);
 				if (!this.roster.some((entry) => entry.id === this.manualSelection)) this.manualSelection = void 0;
+				if (!this.roster.some((entry) => entry.id === this.staged.id)) this.staged.id = void 0;
 				this.apply();
 			}
 			/** Apply a manual choice to this blank Session, or retain it until a Session exists. */
 			async select(id) {
-				this.session();
+				const session = this.session();
 				if (this.store.getSnapshot().busy) return;
 				this.manualSelection = id;
+				if (session === void 0) this.staged.id = id;
 				this.set({ error: null });
 				await this.apply();
 			}
 			/** Preserve the current Session's selection while setting or clearing the default. */
 			retainSelection(id) {
-				this.session();
+				const session = this.session();
 				this.manualSelection = id;
-			}
-			/** Adopt the exact Session already selected by the preset-group start operation. */
-			acceptSelection(sessionId, id) {
-				this.generation++;
-				this.sessionId = sessionId;
-				this.manualSelection = id;
-				this.appliedSelection = {
-					id,
-					previous: void 0
-				};
-				this.set({
-					current: id,
-					error: null,
-					busy: false
-				});
+				if (session === void 0) this.staged.id = id;
 			}
 			/** Reconcile the displayed preset and apply an initial or manual choice once. */
 			async apply() {
@@ -1086,7 +1076,7 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 				this.observedPreset = projected;
 				if (this.appliedSelection !== void 0 && (projected === this.appliedSelection.id || this.appliedSelection.previous !== void 0 && projected !== this.appliedSelection.previous)) this.appliedSelection = void 0;
 				const actual = session?.blank ? this.appliedSelection?.id ?? projected : projected;
-				const desired = this.manualSelection ?? this.roster.find((entry) => entry.isDefault)?.id ?? (this.roster.some((entry) => entry.id === actual) ? actual : void 0) ?? this.recentPresets().find((id) => this.roster.some((entry) => entry.id === id)) ?? this.roster[0]?.id;
+				const desired = this.manualSelection ?? this.staged.id ?? this.roster.find((entry) => entry.isDefault)?.id ?? (this.roster.some((entry) => entry.id === actual) ? actual : void 0) ?? this.recentPresets().find((id) => this.roster.some((entry) => entry.id === id)) ?? this.roster[0]?.id;
 				if (session === void 0) {
 					this.set({
 						current: desired ?? "",
@@ -1095,6 +1085,7 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 					return;
 				}
 				if (!session.blank) {
+					this.staged.id = void 0;
 					this.manualSelection = void 0;
 					this.set({
 						current: actual ?? "",
@@ -1111,6 +1102,7 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 					return this.apply();
 				}
 				if (desired === void 0 || desired === actual || this.store.getSnapshot().error !== null) {
+					if (desired !== void 0 && desired === actual && this.staged.id === desired) this.staged.id = void 0;
 					this.set({
 						current: actual ?? "",
 						busy: false
@@ -1127,6 +1119,7 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 						const response = await this.remote.agentPresets.select(session.id, desired);
 						if (this.disposed || generation !== this.generation || this.currentSession()?.id !== session.id) return;
 						if (!response.ok) throw new Error(response.error.message);
+						if (this.staged.id === desired) this.staged.id = void 0;
 						this.manualSelection = response.value;
 						this.appliedSelection = {
 							id: response.value,
@@ -1138,6 +1131,7 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 						});
 					} catch (error) {
 						if (this.disposed || generation !== this.generation || this.currentSession()?.id !== session.id) return;
+						if (this.staged.id === desired) this.staged.id = void 0;
 						this.manualSelection = void 0;
 						this.set({
 							current: this.appliedSelection?.id ?? presetOf(this.currentSession()) ?? "",
@@ -1183,12 +1177,10 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 			const presetStore = createPresetManagerStore();
 			let currentActions;
 			let startSessionByPreset = async () => "action.failed";
-			let seatRef;
 			startSessionByPreset = async (id, workspaceId) => {
 				return startPresetSession({
 					connectWorkspace: (target) => ctx.uiWorkspace.connectWorkspace(target),
 					selectPreset: (sessionId, presetId) => ctx.remote.agentPresets.select(sessionId, presetId),
-					acceptSelection: (sessionId, selected) => seatRef?.acceptSelection(sessionId, selected),
 					open: (sessionId) => ctx.uiWorkspace.openSession(sessionId)
 				}, id, workspaceId);
 			};
@@ -1238,25 +1230,35 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 				"remote",
 				"remote.agentPresets"
 			], (scope) => {
-				const seatCtl = new SeatController(scope.remote, () => {
-					const state = scope.sessions.list.getSnapshot();
-					const summary = Object.values(state.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0);
-					return summary === void 0 ? void 0 : {
-						id: summary.id,
-						blank: summary.blank,
-						...summary.projectionValues === void 0 ? {} : { projectionValues: summary.projectionValues }
-					};
-				}, () => Object.values(scope.sessions.list.getSnapshot().byId).filter((session) => session.origin !== "subagent").sort((a, b) => b.updatedAt - a.updatedAt).flatMap((session) => {
+				const staged = { id: void 0 };
+				const seats = /* @__PURE__ */ new Map();
+				const recentPresets = () => Object.values(scope.sessions.list.getSnapshot().byId).filter((session) => session.origin !== "subagent").sort((a, b) => b.updatedAt - a.updatedAt).flatMap((session) => {
 					const id = presetOf(session);
 					return id === void 0 ? [] : [id];
-				}));
-				seatRef = seatCtl;
+				});
+				const seatFor = (sessionId) => {
+					const existing = seats.get(sessionId);
+					if (existing !== void 0) return existing;
+					const seat = new SeatController(scope.remote, () => {
+						if (sessionId === void 0) return void 0;
+						const summary = scope.sessions.list.getSnapshot().byId[sessionId];
+						if (summary === void 0 || (summary.retainedBy.mainView ?? 0) <= 0) return void 0;
+						return {
+							id: summary.id,
+							blank: summary.blank,
+							...summary.projectionValues === void 0 ? {} : { projectionValues: summary.projectionValues }
+						};
+					}, recentPresets, staged);
+					seats.set(sessionId, seat);
+					return seat;
+				};
 				scope.effect(() => {
 					const stop = scope.sessions.list.subscribe(() => {
-						seatCtl.apply();
+						for (const seat of seats.values()) seat.apply();
 					});
-					const seatInjected = (actions) => {
-						currentActions = actions;
+					const seatInjected = (sessionId, actions) => {
+						const seatCtl = seatFor(sessionId);
+						if (actions !== void 0) currentActions = actions;
 						controller.projectDefault(actions);
 						return {
 							hooks: {
@@ -1283,7 +1285,7 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 						priority: -1,
 						children: { "conversation.hero.agentPreset.manager": {
 							kind: "single",
-							scope: "root"
+							scope: "session-maybe"
 						} }
 					}, SeatRoot);
 					const seat = scope.slots.register({
@@ -1294,10 +1296,10 @@ button:focus-visible .pm-menu-item-default-candidate .pm-menu-item-default-actio
 					}, SeatChip);
 					return () => {
 						stop();
-						seatCtl.dispose();
+						for (const seatCtl of seats.values()) seatCtl.dispose();
+						seats.clear();
 						seat();
 						chip();
-						if (seatRef === seatCtl) seatRef = void 0;
 					};
 				}, "dsh-preset-manager: shadow seat chip");
 			});

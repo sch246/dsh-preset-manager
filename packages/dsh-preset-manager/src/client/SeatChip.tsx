@@ -56,9 +56,9 @@ export type SeatChipProps =
   & PropsLocale<'presetManager'>
 
 /**
- * Keep display state shared when the hero acquires a Session binding.
- * @param props - root child renderer.
- * @returns the root-scoped display manager.
+ * Forward the official Hero occurrence into the plugin's selector child.
+ * @param props - Session-maybe child renderer.
+ * @returns the occurrence-bound display manager.
  */
 export function SeatRoot({ renderSlot }: PropsRenderSlots<'conversation.hero.agentPreset.manager'>) {
   return renderSlot('conversation.hero.agentPreset.manager', {})
@@ -69,10 +69,15 @@ export function SeatRoot({ renderSlot }: PropsRenderSlots<'conversation.hero.age
  * @param props - composed slot props.
  * @returns the chip, or null when no selectable preset remains.
  */
-export function SeatChip({ useRoster, useStore, useSeat, load, sync, select, setDefault, unsetDefault, t }: SeatChipProps) {
+export function SeatChip({
+  sessionId, useSessionRetainInfo, useRoster, useStore, useSeat,
+  load, sync, select, setDefault, unsetDefault, t,
+}: SeatChipProps) {
   const rosterSnapshot = useRoster(snapshot => snapshot)
   const state = useStore((s: PresetManagerState) => s)
   const seat = useSeat(snapshot => snapshot)
+  const main = useSessionRetainInfo(info => sessionId === undefined
+    || (info?.retainedBy.mainView ?? 0) > 0)
 
   useEffect(() => {
     void load()
@@ -97,7 +102,7 @@ export function SeatChip({ useRoster, useStore, useSeat, load, sync, select, set
   const [open, setOpen] = useState(false)
   const [notice, setNotice] = useState<PresetManagerKey | null>(null)
   const [defaultBusy, setDefaultBusy] = useState(false)
-  if (chosen === undefined) return null
+  if (!main || chosen === undefined) return null
 
   return (
     <span className={css.seatRoot}>

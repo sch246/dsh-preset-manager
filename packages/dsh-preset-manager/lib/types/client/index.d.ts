@@ -14,10 +14,10 @@ import type { Context as ClientContext } from '@deepseek-ai/cordis';
 import { type PresetManagerKey } from './locales.ts';
 declare module '@deepseek-ai/dsh-client-ui-slots' {
     interface SlotMap {
-        /** Shared root-scoped display projection beneath the Session-maybe hero. */
+        /** Occurrence-bound selector beneath the official Session-maybe hero position. */
         'conversation.hero.agentPreset.manager': {
             kind: 'single';
-            scope: 'root';
+            scope: 'session-maybe';
             owner: Record<never, never>;
         };
     }

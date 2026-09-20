@@ -33,9 +33,9 @@ export interface SeatChipInjected {
 /** Full component props: hero seat + shared store + inject face + locale. */
 export type SeatChipProps = PropsRuntime<'conversation.hero.agentPreset.manager'> & PropsStore<ReturnType<typeof createPresetManagerStore>> & InjectFace<SeatChipInjected> & PropsLocale<'presetManager'>;
 /**
- * Keep display state shared when the hero acquires a Session binding.
- * @param props - root child renderer.
- * @returns the root-scoped display manager.
+ * Forward the official Hero occurrence into the plugin's selector child.
+ * @param props - Session-maybe child renderer.
+ * @returns the occurrence-bound display manager.
  */
 export declare function SeatRoot({ renderSlot }: PropsRenderSlots<'conversation.hero.agentPreset.manager'>): import("react").ReactNode;
 /**
@@ -43,4 +43,4 @@ export declare function SeatRoot({ renderSlot }: PropsRenderSlots<'conversation.
  * @param props - composed slot props.
  * @returns the chip, or null when no selectable preset remains.
  */
-export declare function SeatChip({ useRoster, useStore, useSeat, load, sync, select, setDefault, unsetDefault, t }: SeatChipProps): import("react").JSX.Element | null;
+export declare function SeatChip({ sessionId, useSessionRetainInfo, useRoster, useStore, useSeat, load, sync, select, setDefault, unsetDefault, t, }: SeatChipProps): import("react").JSX.Element | null;

@@ -4,8 +4,6 @@ set -euo pipefail
 : "${DSH_HOME:?set DSH_HOME}"
 : "${DSH_PROFILE:?set DSH_PROFILE}"
 : "${DSH_CHECKOUT:?set DSH_CHECKOUT}"
-TSC="$DSH_CHECKOUT/node_modules/typescript/bin/tsc"
-TSDOWN="$DSH_CHECKOUT/node_modules/tsdown/dist/run.mjs"
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CHECKOUT="${DSH_CHECKOUT:?set DSH_CHECKOUT}"
@@ -46,12 +44,6 @@ elif git -C "$CHECKOUT" apply --unidiff-zero --check --reverse "$PATCH" 2>/dev/n
   git -C "$CHECKOUT" apply --unidiff-zero --reverse "$PATCH"
   regenerate_shared_catalogs
   rm -f "$STATE_FILE"
-  echo "rebuilding changed Host, Remote client, and ui-workspace faces..."
-  (cd "$CHECKOUT" \
-    && node --max-old-space-size=4096 "$TSC" -b tsconfig.host.json && node "$TSDOWN" --env.DSH_BUILD_FACE host \
-    && node "$TSC" -b packages/client/ui-workspace/tsconfig.json \
-    && (cd packages/api/remotes && node "$TSDOWN") \
-    && (cd packages/client/ui-workspace && node "$TSDOWN"))
 else
   echo "uninstall: recorded patch no longer reverses cleanly; preserving Host files" >&2
   echo "uninstall: resolve overlapping edits before retrying" >&2
@@ -59,4 +51,4 @@ fi
 
 node "$CHECKOUT/apps/cli/lib/bin.js" plugin --profile "$DSH_PROFILE" remove dsh-preset-manager
 
-echo "remove: complete; no service restart was performed"
+echo "remove: complete; no Host build or service restart was performed"

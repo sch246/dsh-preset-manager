@@ -5,8 +5,6 @@ set -euo pipefail
 : "${DSH_HOME:?set DSH_HOME}"
 : "${DSH_PROFILE:?set DSH_PROFILE}"
 : "${DSH_CHECKOUT:?set DSH_CHECKOUT}"
-TSC="$DSH_CHECKOUT/node_modules/typescript/bin/tsc"
-TSDOWN="$DSH_CHECKOUT/node_modules/tsdown/dist/run.mjs"
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROFILE="${DSH_PROFILE:?set DSH_PROFILE}"
@@ -96,17 +94,10 @@ verify_source_markers
 
 regenerate_shared_catalogs
 
-echo "rebuilding changed Host, Remote client, and ui-workspace faces..."
-(cd "$CHECKOUT" \
-  && node --max-old-space-size=4096 "$TSC" -b tsconfig.host.json && node "$TSDOWN" --env.DSH_BUILD_FACE host \
-  && node "$TSC" -b packages/client/ui-workspace/tsconfig.json \
-  && (cd packages/api/remotes && node "$TSDOWN") \
-  && (cd packages/client/ui-workspace && node "$TSDOWN"))
-
 echo "building dsh-preset-manager..."
 bash "$REPO_DIR/scripts/build.sh"
 
 node "$CHECKOUT/apps/cli/lib/bin.js" plugin --profile "$DSH_PROFILE" add "$REPO_DIR/packages/dsh-preset-manager"
 
 echo
-echo "setup: complete; no service restart was performed"
+echo "setup: complete; no Host build or service restart was performed"

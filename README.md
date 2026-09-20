@@ -26,9 +26,9 @@ DSH_CHECKOUT=/absolute/harness DSH_HOME=/absolute/dsh-home DSH_PROFILE=web node 
 DSH_CHECKOUT=/absolute/harness DSH_HOME=/absolute/dsh-home DSH_PROFILE=web node scripts/plugin.mjs remove --remove
 ```
 
-无写入标志的 setup/remove 只检查。插件构建使用已安装的 TypeScript 5.9.3、tsdown 0.22.14；Host 编译使用目标 checkout 自己的工具版本。脚本不安装开发依赖、不重启服务。Windows 的 Host 补丁步骤需要 Git Bash。
+无写入标志的 setup/remove 只检查。插件构建使用已安装的 TypeScript 5.9.3、tsdown 0.22.14。脚本不安装开发依赖、不执行 Host 全量构建、不重启服务。Windows 的 Host 补丁步骤需要 Git Bash。
 
-安装先检查补丁，再记录实际应用的效果归属，重生成共享 catalog、重建相关 Host 编译面和插件，最后注册绝对包路径。移除只撤销凭据归属且精确匹配的补丁，保留业务数据和其他修改。详见 [patches](patches/README.md)。
+安装先检查补丁，再记录实际应用的效果归属，重生成共享 catalog、构建插件，最后注册绝对包路径。移除只撤销凭据归属且精确匹配的补丁，保留业务数据和其他修改。Host 产物激活使用部署已有的构建与重启权限，安装脚本不代行。详见 [patches](patches/README.md)。
 
 ## 使用与限制
 

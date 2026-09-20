@@ -24,8 +24,10 @@ if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(selected.DSH_PROFILE)) throw new Error
 if (!existsSync(cli) || !statSync(cli).isFile()) throw new Error(`Build the selected checkout CLI first: ${cli}`)
 const toolRoot = process.env.DSH_BUILD_TOOLS ?? join(root, 'node_modules')
 if (!isAbsolute(toolRoot)) throw new Error('DSH_BUILD_TOOLS must be absolute')
-for (const [name, version] of [['typescript', '5.9.3'], ['tsdown', '0.22.14']]) if (JSON.parse(readFileSync(join(toolRoot, name, 'package.json'), 'utf8')).version !== version) throw new Error(`Use ${name} ${version}`)
-process.env.DSH_BUILD_TOOLS = toolRoot
+if (command === 'setup') {
+  for (const [name, version] of [['typescript', '5.9.3'], ['tsdown', '0.22.14']]) if (JSON.parse(readFileSync(join(toolRoot, name, 'package.json'), 'utf8')).version !== version) throw new Error(`Use ${name} ${version}`)
+  process.env.DSH_BUILD_TOOLS = toolRoot
+}
 const result = spawnSync('bash', [join(root, 'scripts', command === 'setup' ? 'apply.sh' : 'revert.sh')], { cwd: root, stdio: 'inherit', env: process.env })
 if (result.error) throw result.error
 process.exit(result.status ?? 1)

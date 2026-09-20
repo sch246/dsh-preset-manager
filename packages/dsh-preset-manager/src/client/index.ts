@@ -44,8 +44,8 @@ const AGENT_PRESET_SETTINGS_NS = 'agent-presets'
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
   interface SlotMap {
-    /** Shared root-scoped display projection beneath the Session-maybe hero. */
-    'conversation.hero.agentPreset.manager': { kind: 'single'; scope: 'root'; owner: Record<never, never> }
+    /** Occurrence-bound selector beneath the official Session-maybe hero position. */
+    'conversation.hero.agentPreset.manager': { kind: 'single'; scope: 'session-maybe'; owner: Record<never, never> }
   }
   interface LocaleNamespaceMap {
     /** The preset tree and shadow chip copy. */
@@ -249,6 +249,11 @@ interface SeatSessionSummary {
   projectionValues?: SessionSummary['projectionValues']
 }
 
+/** One manual choice made before a Conversation occurrence has a Session. */
+interface SeatStage {
+  id: string | undefined
+}
+
 /** Keeps the hero selection attached to the current Session. */
 class SeatController {
   readonly store: SnapshotStore<SeatState> = createSnapshotStore<SeatState>({
@@ -271,6 +276,7 @@ class SeatController {
     private readonly remote: Pick<ClientRemote, 'agentPresets'>,
     private readonly currentSession: () => SeatSessionSummary | undefined,
     private readonly recentPresets: () => readonly string[],
+    private readonly staged: SeatStage,
   ) {}
 
   private set(patch: Partial<SeatState>): void {
@@ -296,31 +302,25 @@ class SeatController {
   sync(roster: readonly RosterEntry[]): void {
     this.roster = roster.filter(entry => !entry.hidden && !entry.broken)
     if (!this.roster.some(entry => entry.id === this.manualSelection)) this.manualSelection = undefined
+    if (!this.roster.some(entry => entry.id === this.staged.id)) this.staged.id = undefined
     void this.apply()
   }
 
   /** Apply a manual choice to this blank Session, or retain it until a Session exists. */
   async select(id: string): Promise<void> {
-    this.session()
+    const session = this.session()
     if (this.store.getSnapshot().busy) return
     this.manualSelection = id
+    if (session === undefined) this.staged.id = id
     this.set({ error: null })
     await this.apply()
   }
 
   /** Preserve the current Session's selection while setting or clearing the default. */
   retainSelection(id: string): void {
-    this.session()
+    const session = this.session()
     this.manualSelection = id
-  }
-
-  /** Adopt the exact Session already selected by the preset-group start operation. */
-  acceptSelection(sessionId: SessionId, id: string): void {
-    this.generation++
-    this.sessionId = sessionId
-    this.manualSelection = id
-    this.appliedSelection = { id, previous: undefined }
-    this.set({ current: id, error: null, busy: false })
+    if (session === undefined) this.staged.id = id
   }
 
   /** Reconcile the displayed preset and apply an initial or manual choice once. */
@@ -341,6 +341,7 @@ class SeatController {
     }
     const actual = session?.blank ? this.appliedSelection?.id ?? projected : projected
     const desired = this.manualSelection
+      ?? this.staged.id
       ?? this.roster.find(entry => entry.isDefault)?.id
       ?? (this.roster.some(entry => entry.id === actual) ? actual : undefined)
       ?? this.recentPresets().find(id => this.roster.some(entry => entry.id === id))
@@ -350,6 +351,7 @@ class SeatController {
       return
     }
     if (!session.blank) {
+      this.staged.id = undefined
       this.manualSelection = undefined
       this.set({ current: actual ?? '', busy: false })
       return
@@ -360,6 +362,7 @@ class SeatController {
       return this.apply()
     }
     if (desired === undefined || desired === actual || this.store.getSnapshot().error !== null) {
+      if (desired !== undefined && desired === actual && this.staged.id === desired) this.staged.id = undefined
       this.set({ current: actual ?? '', busy: false })
       return
     }
@@ -371,11 +374,13 @@ class SeatController {
         const response = await this.remote.agentPresets.select(session.id, desired)
         if (this.disposed || generation !== this.generation || this.currentSession()?.id !== session.id) return
         if (!response.ok) throw new Error(response.error.message)
+        if (this.staged.id === desired) this.staged.id = undefined
         this.manualSelection = response.value
         this.appliedSelection = { id: response.value, previous: projected }
         this.set({ current: response.value, busy: false })
       } catch (error) {
         if (this.disposed || generation !== this.generation || this.currentSession()?.id !== session.id) return
+        if (this.staged.id === desired) this.staged.id = undefined
         this.manualSelection = undefined
         this.set({ current: this.appliedSelection?.id ?? presetOf(this.currentSession()) ?? '', busy: false, error: messageOf(error) })
       }
@@ -418,14 +423,12 @@ export function apply(ctx: ClientContext): void {
   // event-driven reconciles use it, and a mount-time load() covers the rest.
   let currentActions: PresetManagerBakedActions | undefined
   let startSessionByPreset: (id: string, workspaceId?: WorkspaceId) => Promise<PresetManagerKey | undefined> = async () => 'action.failed'
-  let seatRef: SeatController | undefined
-  // The root preset tree can precede the conversation child scope. Bind its
-  // navigation while the root services are available; seat reconciliation is optional.
+  // The root preset tree can precede the conversation child scope. Navigation
+  // uses the exact Session returned by the official Workspace service.
   startSessionByPreset = async (id: string, workspaceId?: WorkspaceId): Promise<PresetManagerKey | undefined> => {
     return startPresetSession({
       connectWorkspace: target => ctx.uiWorkspace.connectWorkspace(target),
       selectPreset: (sessionId, presetId) => ctx.remote.agentPresets.select(sessionId, presetId),
-      acceptSelection: (sessionId, selected) => seatRef?.acceptSelection(sessionId, selected),
       open: sessionId => ctx.uiWorkspace.openSession(sessionId),
     }, id, workspaceId)
   }
@@ -480,36 +483,48 @@ export function apply(ctx: ClientContext): void {
   ctx.inject([
     'slots', 'conversation', 'sessions', 'remote', 'remote.agentPresets',
   ], (scope: ClientContext) => {
-    const seatCtl = new SeatController(
-      scope.remote,
-      (): SeatSessionSummary | undefined => {
-        const state = scope.sessions.list.getSnapshot()
-        const summary = Object.values(state.byId).find(session => (session.retainedBy.mainView ?? 0) > 0)
-        return summary === undefined
-          ? undefined
-          : {
+    const staged: SeatStage = { id: undefined }
+    const seats = new Map<SessionId | undefined, SeatController>()
+    const recentPresets = (): readonly string[] => Object.values(scope.sessions.list.getSnapshot().byId)
+      .filter(session => session.origin !== 'subagent')
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .flatMap(session => {
+        const id = presetOf(session)
+        return id === undefined ? [] : [id]
+      })
+    const seatFor = (sessionId: SessionId | undefined): SeatController => {
+      const existing = seats.get(sessionId)
+      if (existing !== undefined) return existing
+      const seat = new SeatController(
+        scope.remote,
+        (): SeatSessionSummary | undefined => {
+          if (sessionId === undefined) return undefined
+          const summary = scope.sessions.list.getSnapshot().byId[sessionId]
+          if (summary === undefined || (summary.retainedBy.mainView ?? 0) <= 0) return undefined
+          return {
             id: summary.id,
             blank: summary.blank,
             ...(summary.projectionValues === undefined
               ? {}
               : { projectionValues: summary.projectionValues }),
           }
-      },
-      () => Object.values(scope.sessions.list.getSnapshot().byId)
-        .filter(session => session.origin !== 'subagent')
-        .sort((a, b) => b.updatedAt - a.updatedAt)
-        .flatMap(session => {
-          const id = presetOf(session)
-          return id === undefined ? [] : [id]
-        }),
-    )
-    seatRef = seatCtl
+        },
+        recentPresets,
+        staged,
+      )
+      seats.set(sessionId, seat)
+      return seat
+    }
     scope.effect(() => {
-      // A hero pick made without a current Session applies when a later
-      // Workspace navigation makes a blank Session current.
-      const stop = scope.sessions.list.subscribe(() => { void seatCtl.apply() })
-      const seatInjected = (actions: PresetManagerBakedActions): SeatChipInjected => {
-        currentActions = actions
+      const stop = scope.sessions.list.subscribe(() => {
+        for (const seat of seats.values()) void seat.apply()
+      })
+      const seatInjected = (
+        sessionId: SessionId | undefined,
+        actions: PresetManagerBakedActions | undefined,
+      ): SeatChipInjected => {
+        const seatCtl = seatFor(sessionId)
+        if (actions !== undefined) currentActions = actions
         controller.projectDefault(actions)
         return {
           hooks: { seat: seatCtl.store, roster: controller.store },
@@ -530,7 +545,7 @@ export function apply(ctx: ClientContext): void {
         name: 'conversation.hero.agentPreset',
         // Shadow the official chip (priority 0) without replacing its entry.
         priority: -1,
-        children: { 'conversation.hero.agentPreset.manager': { kind: 'single', scope: 'root' } },
+        children: { 'conversation.hero.agentPreset.manager': { kind: 'single', scope: 'session-maybe' } },
       }, SeatRoot)
       const seat = scope.slots.register({
         name: 'conversation.hero.agentPreset.manager',
@@ -540,10 +555,10 @@ export function apply(ctx: ClientContext): void {
       }, SeatChip)
       return () => {
         stop()
-        seatCtl.dispose()
+        for (const seatCtl of seats.values()) seatCtl.dispose()
+        seats.clear()
         seat()
         chip()
-        if (seatRef === seatCtl) seatRef = undefined
       }
     }, 'dsh-preset-manager: shadow seat chip')
   })

@@ -13,8 +13,6 @@ export interface PresetSessionStartActions {
     } | {
         readonly ok: false;
     }>;
-    /** Reconcile the hero seat after an out-of-band selection. */
-    acceptSelection: (sessionId: SessionId, presetId: string) => void;
     /** Navigate only after the Session carries the requested preset. */
     open: (sessionId: SessionId) => void;
 }

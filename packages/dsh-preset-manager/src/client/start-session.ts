@@ -12,8 +12,6 @@ export interface PresetSessionStartActions {
     { readonly ok: true; readonly value: string }
     | { readonly ok: false }
   >
-  /** Reconcile the hero seat after an out-of-band selection. */
-  acceptSelection: (sessionId: SessionId, presetId: string) => void
   /** Navigate only after the Session carries the requested preset. */
   open: (sessionId: SessionId) => void
 }
@@ -38,7 +36,6 @@ export async function startPresetSession(
       console.warn('preset selection failed:', selected)
       return 'action.failed'
     }
-    actions.acceptSelection(sessionId, selected.value)
     actions.open(sessionId)
     return undefined
   } catch (error: unknown) {

@@ -40,7 +40,7 @@
   "bugs": {
     "url": "https://github.com/sch246/dsh-preset-manager/issues"
   },
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
   },
